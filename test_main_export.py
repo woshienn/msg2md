@@ -1,0 +1,73 @@
+from pathlib import Path
+
+from main import FakeMailSource, export_all
+from subject_grouper import MailLike
+
+
+def _mail(mid: str, subject: str, sender: str, recipients: tuple[str, ...], ts: int) -> MailLike:
+    return MailLike(
+        message_id=mid,
+        subject=subject,
+        sender=sender,
+        recipients=recipients,
+        sent_ts=ts,
+    )
+
+
+def test_export_all_writes_grouped_markdown_and_state(tmp_path: Path):
+    output_dir = tmp_path / "out"
+    state_path = tmp_path / "state" / "state.json"
+    source = FakeMailSource(
+        mails=(
+            _mail("1", "Design Review", "a@example.com", ("b@example.com",), 1_700_000_000),
+            _mail("2", "RE: Design Review", "b@example.com", ("a@example.com",), 1_700_000_100),
+        )
+    )
+
+    stats = export_all(output_dir=output_dir, state_path=state_path, source=source)
+
+    assert stats.total == 2
+    assert stats.exported == 2
+    assert stats.skipped == 0
+    assert stats.files_written == 1
+
+    md_file = output_dir / "design review__part1.md"
+    assert md_file.exists()
+    content = md_file.read_text(encoding="utf-8")
+    assert "- Mail count: 2" in content
+    assert "- Message-ID: 1" in content
+    assert "- Message-ID: 2" in content
+
+
+def test_export_all_is_idempotent_for_same_messages(tmp_path: Path):
+    output_dir = tmp_path / "out"
+    state_path = tmp_path / "state" / "state.json"
+    mails = (
+        _mail("1", "Topic", "a@example.com", ("b@example.com",), 1_700_000_000),
+        _mail("2", "RE: Topic", "b@example.com", ("a@example.com",), 1_700_000_100),
+    )
+
+    first = export_all(output_dir=output_dir, state_path=state_path, source=FakeMailSource(mails=mails))
+    second = export_all(output_dir=output_dir, state_path=state_path, source=FakeMailSource(mails=mails))
+
+    assert first.exported == 2
+    assert second.exported == 0
+    assert second.skipped == 2
+    assert second.files_written == 0
+
+
+def test_export_all_splits_parts_for_large_time_gap(tmp_path: Path):
+    output_dir = tmp_path / "out"
+    state_path = tmp_path / "state" / "state.json"
+    source = FakeMailSource(
+        mails=(
+            _mail("1", "status sync", "a@example.com", ("b@example.com",), 1_700_000_000),
+            _mail("2", "RE: status sync", "a@example.com", ("b@example.com",), 1_700_000_000 + 31 * 24 * 3600),
+        )
+    )
+
+    stats = export_all(output_dir=output_dir, state_path=state_path, source=source)
+
+    assert stats.files_written == 2
+    assert (output_dir / "status sync__part1.md").exists()
+    assert (output_dir / "status sync__part2.md").exists()

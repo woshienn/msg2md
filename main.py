@@ -1,0 +1,110 @@
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Dict, Iterable, Iterator, Protocol, Tuple
+
+from markdown_renderer import GroupedMail, render_group_markdown
+from outlook_client import LocalOutlookClient
+from state_store import StateStore
+from subject_grouper import MailLike, group_key, normalize_subject
+
+
+class MailSource(Protocol):
+    def iter_all_mails(self) -> Iterator[MailLike]: ...
+
+
+@dataclass(frozen=True)
+class ExportStats:
+    total: int
+    exported: int
+    skipped: int
+    files_written: int
+
+
+@dataclass(frozen=True)
+class FakeMailSource:
+    mails: Tuple[MailLike, ...]
+
+    def iter_all_mails(self) -> Iterator[MailLike]:
+        return iter(self.mails)
+
+
+def _safe_filename(name: str) -> str:
+    invalid = '<>:"/\\|?*\n\r\t'
+    out = "".join("_" if ch in invalid else ch for ch in name).strip()
+    return out or "(no subject)"
+
+
+def export_all(output_dir: Path, state_path: Path, source: MailSource) -> ExportStats:
+    store = StateStore(state_path)
+    group_state: Dict[str, Dict[str, object]] = {}
+    grouped: Dict[str, list[MailLike]] = {}
+
+    total = 0
+    exported = 0
+    skipped = 0
+
+    for mail in source.iter_all_mails():
+        total += 1
+        if store.is_processed(mail.message_id):
+            skipped += 1
+            continue
+
+        key = group_key(mail, group_state)
+        existing = grouped.get(key, [])
+        grouped[key] = [*existing, mail]
+        store.mark_processed(mail.message_id, key)
+        exported += 1
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    files_written = 0
+
+    for key, mails in grouped.items():
+        subject = normalize_subject(mails[0].subject)
+        payload = GroupedMail(group_key=key, subject=subject, mails=tuple(mails))
+        content = render_group_markdown(payload)
+        file_path = output_dir / f"{_safe_filename(key)}.md"
+        file_path.write_text(content, encoding="utf-8")
+        files_written += 1
+
+    return ExportStats(
+        total=total,
+        exported=exported,
+        skipped=skipped,
+        files_written=files_written,
+    )
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Export Outlook mail to Markdown")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    export_parser = sub.add_parser("export", help="Export all mails")
+    export_parser.add_argument("--output", required=True, type=Path)
+    export_parser.add_argument("--state", required=True, type=Path)
+
+    return parser
+
+
+def main(argv: Iterable[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(list(argv) if argv is not None else None)
+
+    if args.command == "export":
+        stats = export_all(
+            output_dir=args.output,
+            state_path=args.state,
+            source=LocalOutlookClient(),
+        )
+        print(
+            f"total={stats.total} exported={stats.exported} skipped={stats.skipped} files={stats.files_written}"
+        )
+        return 0
+
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
