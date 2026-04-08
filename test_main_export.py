@@ -1,7 +1,7 @@
 from pathlib import Path
 
 from attachment_indexer import AttachmentIndex
-from main import FakeMailSource, export_all
+from main import FakeMailSource, _safe_filename, export_all
 from subject_grouper import MailLike
 
 
@@ -91,4 +91,23 @@ def test_export_all_writes_attachment_index(tmp_path: Path):
 
     index = AttachmentIndex(index_path)
     assert index.message_ids_for_group("topic__part1") == ("1",)
+
+
+def test_safe_filename_replaces_invalid_characters():
+    raw = 'topic<>:"/\\|?*\n\r\tname'
+    result = _safe_filename(raw)
+
+    assert result.startswith("topic")
+    assert result.endswith("name")
+    for ch in '<>:"/\\|?*\n\r\t':
+        assert ch not in result
+
+
+def test_safe_filename_truncates_long_name_with_hash_suffix():
+    long_name = "a" * 300
+    result = _safe_filename(long_name)
+
+    assert len(result) <= 120
+    assert result != long_name
+    assert "_" in result
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Iterable, Iterator, Protocol, Tuple
@@ -33,10 +34,21 @@ class FakeMailSource:
         return iter(self.mails)
 
 
+MAX_FILENAME_LEN = 120
+
+
 def _safe_filename(name: str) -> str:
     invalid = '<>:"/\\|?*\n\r\t'
-    out = "".join("_" if ch in invalid else ch for ch in name).strip()
-    return out or "(no subject)"
+    sanitized = "".join("_" if ch in invalid else ch for ch in name).strip()
+    compact = " ".join(sanitized.split())
+    base = compact or "(no subject)"
+
+    if len(base) <= MAX_FILENAME_LEN:
+        return base
+
+    digest = hashlib.sha1(base.encode("utf-8")).hexdigest()[:10]
+    keep = max(1, MAX_FILENAME_LEN - 11)
+    return f"{base[:keep]}_{digest}"
 
 
 def export_all(
