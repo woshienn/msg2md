@@ -1,5 +1,6 @@
 from pathlib import Path
 
+from attachment_indexer import AttachmentIndex
 from main import FakeMailSource, export_all
 from subject_grouper import MailLike
 
@@ -17,6 +18,7 @@ def _mail(mid: str, subject: str, sender: str, recipients: tuple[str, ...], ts: 
 def test_export_all_writes_grouped_markdown_and_state(tmp_path: Path):
     output_dir = tmp_path / "out"
     state_path = tmp_path / "state" / "state.json"
+    index_path = tmp_path / "state" / "attachment-index.json"
     source = FakeMailSource(
         mails=(
             _mail("1", "Design Review", "a@example.com", ("b@example.com",), 1_700_000_000),
@@ -24,7 +26,7 @@ def test_export_all_writes_grouped_markdown_and_state(tmp_path: Path):
         )
     )
 
-    stats = export_all(output_dir=output_dir, state_path=state_path, source=source)
+    stats = export_all(output_dir=output_dir, state_path=state_path, index_path=index_path, source=source)
 
     assert stats.total == 2
     assert stats.exported == 2
@@ -42,13 +44,14 @@ def test_export_all_writes_grouped_markdown_and_state(tmp_path: Path):
 def test_export_all_is_idempotent_for_same_messages(tmp_path: Path):
     output_dir = tmp_path / "out"
     state_path = tmp_path / "state" / "state.json"
+    index_path = tmp_path / "state" / "attachment-index.json"
     mails = (
         _mail("1", "Topic", "a@example.com", ("b@example.com",), 1_700_000_000),
         _mail("2", "RE: Topic", "b@example.com", ("a@example.com",), 1_700_000_100),
     )
 
-    first = export_all(output_dir=output_dir, state_path=state_path, source=FakeMailSource(mails=mails))
-    second = export_all(output_dir=output_dir, state_path=state_path, source=FakeMailSource(mails=mails))
+    first = export_all(output_dir=output_dir, state_path=state_path, index_path=index_path, source=FakeMailSource(mails=mails))
+    second = export_all(output_dir=output_dir, state_path=state_path, index_path=index_path, source=FakeMailSource(mails=mails))
 
     assert first.exported == 2
     assert second.exported == 0
@@ -59,6 +62,7 @@ def test_export_all_is_idempotent_for_same_messages(tmp_path: Path):
 def test_export_all_splits_parts_for_large_time_gap(tmp_path: Path):
     output_dir = tmp_path / "out"
     state_path = tmp_path / "state" / "state.json"
+    index_path = tmp_path / "state" / "attachment-index.json"
     source = FakeMailSource(
         mails=(
             _mail("1", "status sync", "a@example.com", ("b@example.com",), 1_700_000_000),
@@ -66,8 +70,25 @@ def test_export_all_splits_parts_for_large_time_gap(tmp_path: Path):
         )
     )
 
-    stats = export_all(output_dir=output_dir, state_path=state_path, source=source)
+    stats = export_all(output_dir=output_dir, state_path=state_path, index_path=index_path, source=source)
 
     assert stats.files_written == 2
     assert (output_dir / "status sync__part1.md").exists()
     assert (output_dir / "status sync__part2.md").exists()
+
+
+def test_export_all_writes_attachment_index(tmp_path: Path):
+    output_dir = tmp_path / "out"
+    state_path = tmp_path / "state" / "state.json"
+    index_path = tmp_path / "state" / "attachment-index.json"
+    source = FakeMailSource(
+        mails=(
+            _mail("1", "Topic", "a@example.com", ("b@example.com",), 1_700_000_000),
+        )
+    )
+
+    export_all(output_dir=output_dir, state_path=state_path, index_path=index_path, source=source)
+
+    index = AttachmentIndex(index_path)
+    assert index.message_ids_for_group("topic__part1") == ("1",)
+

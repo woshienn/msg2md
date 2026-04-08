@@ -1,13 +1,21 @@
 from __future__ import annotations
 
 import platform
+from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Iterator
+from pathlib import Path
+from typing import Any, Iterator, Tuple
 
 from subject_grouper import MailLike
 
 
 MAIL_ITEM_CLASS = 43
+
+
+@dataclass(frozen=True)
+class SavedAttachment:
+    filename: str
+    path: Path
 
 
 class LocalOutlookClient:
@@ -25,6 +33,31 @@ class LocalOutlookClient:
 
         for root_folder in namespace.Folders:
             yield from self._iter_folder_mails(root_folder)
+
+    def save_attachments(self, message_id: str, output_dir: Path) -> Tuple[Path, ...]:
+        current_platform = (self._platform_name or platform.system()).lower()
+        if current_platform != "windows":
+            raise RuntimeError("LocalOutlookClient requires Windows with Outlook installed")
+
+        app = self._outlook_app or self._create_outlook_application()
+        namespace = app.GetNamespace("MAPI")
+        item = namespace.GetItemFromID(message_id)
+        attachments = getattr(item, "Attachments", None)
+        if attachments is None:
+            return ()
+
+        output_dir.mkdir(parents=True, exist_ok=True)
+        saved: list[Path] = []
+
+        count = int(getattr(attachments, "Count", 0))
+        for index in range(1, count + 1):
+            attachment = attachments.Item(index)
+            filename = str(getattr(attachment, "FileName", "attachment.bin") or "attachment.bin").strip() or "attachment.bin"
+            target = output_dir / self._safe_filename(filename)
+            attachment.SaveAsFile(str(target))
+            saved.append(target)
+
+        return tuple(saved)
 
     def _create_outlook_application(self) -> Any:
         try:
@@ -77,3 +110,8 @@ class LocalOutlookClient:
         if isinstance(sent_on, datetime):
             return int(sent_on.timestamp())
         return 0
+
+    def _safe_filename(self, value: str) -> str:
+        invalid = '<>:"/\\|?*\n\r\t'
+        cleaned = "".join("_" if ch in invalid else ch for ch in value).strip()
+        return cleaned or "attachment.bin"

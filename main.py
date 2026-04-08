@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Iterable, Iterator, Protocol, Tuple
 
+from attachment_fetcher import FetchStats, fetch_attachments
+from attachment_indexer import AttachmentIndex
 from markdown_renderer import GroupedMail, render_group_markdown
 from outlook_client import LocalOutlookClient
 from state_store import StateStore
@@ -37,8 +39,14 @@ def _safe_filename(name: str) -> str:
     return out or "(no subject)"
 
 
-def export_all(output_dir: Path, state_path: Path, source: MailSource) -> ExportStats:
+def export_all(
+    output_dir: Path,
+    state_path: Path,
+    index_path: Path,
+    source: MailSource,
+) -> ExportStats:
     store = StateStore(state_path)
+    index = AttachmentIndex(index_path)
     group_state: Dict[str, Dict[str, object]] = {}
     grouped: Dict[str, list[MailLike]] = {}
 
@@ -56,6 +64,7 @@ def export_all(output_dir: Path, state_path: Path, source: MailSource) -> Export
         existing = grouped.get(key, [])
         grouped[key] = [*existing, mail]
         store.mark_processed(mail.message_id, key)
+        index.add_message(mail.message_id, key, normalize_subject(mail.subject))
         exported += 1
 
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -77,6 +86,23 @@ def export_all(output_dir: Path, state_path: Path, source: MailSource) -> Export
     )
 
 
+def fetch_attachments_on_demand(
+    output_dir: Path,
+    index_path: Path,
+    source: LocalOutlookClient,
+    by: str,
+    value: str,
+) -> FetchStats:
+    index = AttachmentIndex(index_path)
+    return fetch_attachments(
+        source=source,
+        index=index,
+        output_dir=output_dir,
+        by=by,
+        value=value,
+    )
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Export Outlook mail to Markdown")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -84,6 +110,13 @@ def _build_parser() -> argparse.ArgumentParser:
     export_parser = sub.add_parser("export", help="Export all mails")
     export_parser.add_argument("--output", required=True, type=Path)
     export_parser.add_argument("--state", required=True, type=Path)
+    export_parser.add_argument("--index", required=True, type=Path)
+
+    fetch_parser = sub.add_parser("fetch-attachments", help="Download attachments on demand")
+    fetch_parser.add_argument("--output", required=True, type=Path)
+    fetch_parser.add_argument("--index", required=True, type=Path)
+    fetch_parser.add_argument("--by", required=True, choices=("message-id", "subject-file"))
+    fetch_parser.add_argument("--value", required=True)
 
     return parser
 
@@ -96,11 +129,23 @@ def main(argv: Iterable[str] | None = None) -> int:
         stats = export_all(
             output_dir=args.output,
             state_path=args.state,
+            index_path=args.index,
             source=LocalOutlookClient(),
         )
         print(
             f"total={stats.total} exported={stats.exported} skipped={stats.skipped} files={stats.files_written}"
         )
+        return 0
+
+    if args.command == "fetch-attachments":
+        stats = fetch_attachments_on_demand(
+            output_dir=args.output,
+            index_path=args.index,
+            source=LocalOutlookClient(),
+            by=args.by,
+            value=args.value,
+        )
+        print(f"requested={stats.requested} downloaded={stats.downloaded}")
         return 0
 
     return 1
