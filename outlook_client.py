@@ -6,7 +6,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterator, Tuple
 
-from subject_grouper import MailLike
+from subject_grouper import AttachmentMeta, MailLike
 
 
 MAIL_ITEM_CLASS = 43
@@ -95,6 +95,7 @@ class LocalOutlookClient:
 
         sent_on = getattr(item, "SentOn", None)
         sent_ts = self._to_unix_timestamp(sent_on)
+        attachments = self._extract_attachment_meta(item)
 
         return MailLike(
             message_id=message_id,
@@ -102,6 +103,7 @@ class LocalOutlookClient:
             sender=sender,
             recipients=recipients,
             sent_ts=sent_ts,
+            attachments=attachments,
         )
 
     def _to_unix_timestamp(self, sent_on: Any) -> int:
@@ -110,6 +112,20 @@ class LocalOutlookClient:
         if isinstance(sent_on, datetime):
             return int(sent_on.timestamp())
         return 0
+
+    def _extract_attachment_meta(self, item: Any) -> Tuple[AttachmentMeta, ...]:
+        attachments = getattr(item, "Attachments", None)
+        if attachments is None:
+            return ()
+
+        count = int(getattr(attachments, "Count", 0))
+        result: list[AttachmentMeta] = []
+        for index in range(1, count + 1):
+            attachment = attachments.Item(index)
+            filename = str(getattr(attachment, "FileName", "attachment.bin") or "attachment.bin").strip() or "attachment.bin"
+            size_bytes = int(getattr(attachment, "Size", 0) or 0)
+            result.append(AttachmentMeta(filename=filename, size_bytes=size_bytes))
+        return tuple(result)
 
     def _safe_filename(self, value: str) -> str:
         invalid = '<>:"/\\|?*\n\r\t'

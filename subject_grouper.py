@@ -9,12 +9,19 @@ SECONDS_30_DAYS = 30 * 24 * 3600
 
 
 @dataclass(frozen=True)
+class AttachmentMeta:
+    filename: str
+    size_bytes: int
+
+
+@dataclass(frozen=True)
 class MailLike:
     message_id: str
     subject: str
     sender: str
     recipients: Tuple[str, ...]
     sent_ts: int
+    attachments: Tuple[AttachmentMeta, ...] = ()
 
 
 def normalize_subject(subject: str) -> str:

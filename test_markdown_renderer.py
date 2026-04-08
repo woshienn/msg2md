@@ -1,16 +1,24 @@
 from datetime import datetime, timezone
 
 from markdown_renderer import GroupedMail, render_group_markdown
-from subject_grouper import MailLike
+from subject_grouper import AttachmentMeta, MailLike
 
 
-def _mail(mid: str, subject: str, sender: str, recipients: tuple[str, ...], ts: int) -> MailLike:
+def _mail(
+    mid: str,
+    subject: str,
+    sender: str,
+    recipients: tuple[str, ...],
+    ts: int,
+    attachments: tuple[AttachmentMeta, ...] = (),
+) -> MailLike:
     return MailLike(
         message_id=mid,
         subject=subject,
         sender=sender,
         recipients=recipients,
         sent_ts=ts,
+        attachments=attachments,
     )
 
 
@@ -67,3 +75,31 @@ def test_render_group_markdown_includes_mail_fields():
     assert "- From: a@example.com" in content
     assert "- To: b@example.com, c@example.com" in content
     assert f"- Date: {iso}" in content
+
+
+def test_render_group_markdown_includes_attachment_metadata():
+    ts = 1_700_000_000
+    group = GroupedMail(
+        group_key="topic__part1",
+        subject="Topic",
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                ts,
+                attachments=(
+                    AttachmentMeta(filename="a.pdf", size_bytes=1024),
+                    AttachmentMeta(filename="b.png", size_bytes=2048),
+                ),
+            ),
+        ),
+    )
+
+    content = render_group_markdown(group)
+
+    assert "- Attachment count: 2" in content
+    assert "### Attachments" in content
+    assert "- a.pdf (1024 bytes)" in content
+    assert "- b.png (2048 bytes)" in content

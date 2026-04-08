@@ -38,8 +38,15 @@ def render_group_markdown(group: GroupedMail) -> str:
                 f"- From: {mail.sender}",
                 f"- To: {recipients}",
                 f"- Date: {_format_ts(mail.sent_ts)}",
-                "",
+                f"- Attachment count: {len(mail.attachments)}",
             ]
         )
+
+        if mail.attachments:
+            lines.append("### Attachments")
+            for attachment in mail.attachments:
+                lines.append(f"- {attachment.filename} ({attachment.size_bytes} bytes)")
+
+        lines.append("")
 
     return "\n".join(lines).rstrip() + "\n"
