@@ -48,12 +48,15 @@ class LocalOutlookClient:
 
         output_dir.mkdir(parents=True, exist_ok=True)
         saved: list[Path] = []
+        used_names: set[str] = set()
 
         count = int(getattr(attachments, "Count", 0))
         for index in range(1, count + 1):
             attachment = attachments.Item(index)
             filename = str(getattr(attachment, "FileName", "attachment.bin") or "attachment.bin").strip() or "attachment.bin"
-            target = output_dir / self._safe_filename(filename)
+            sanitized = self._safe_filename(filename)
+            unique_name = self._unique_name(sanitized, used_names)
+            target = output_dir / unique_name
             attachment.SaveAsFile(str(target))
             saved.append(target)
 
@@ -135,3 +138,20 @@ class LocalOutlookClient:
         invalid = '<>:"/\\|?*\n\r\t'
         cleaned = "".join("_" if ch in invalid else ch for ch in value).strip()
         return cleaned or "attachment.bin"
+
+    def _unique_name(self, filename: str, used_names: set[str]) -> str:
+        if filename not in used_names:
+            used_names.add(filename)
+            return filename
+
+        original = Path(filename)
+        stem = original.stem or "attachment"
+        suffix = original.suffix
+        index = 1
+
+        while True:
+            candidate = f"{stem}_{index}{suffix}"
+            if candidate not in used_names:
+                used_names.add(candidate)
+                return candidate
+            index += 1

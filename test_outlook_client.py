@@ -47,9 +47,36 @@ class _FakeFolder:
         self.Folders = _FakeFolders(folders)
 
 
+class _FakeAttachment:
+    def __init__(self, filename: str):
+        self.FileName = filename
+        self.saved_to: str | None = None
+
+    def SaveAsFile(self, path: str):
+        self.saved_to = path
+
+
+class _FakeAttachments:
+    def __init__(self, attachments):
+        self._attachments = attachments
+        self.Count = len(attachments)
+
+    def Item(self, index: int):
+        return self._attachments[index - 1]
+
+
+class _FakeItemWithAttachments:
+    def __init__(self, attachments):
+        self.Attachments = _FakeAttachments(attachments)
+
+
 class _FakeNamespace:
-    def __init__(self, folders):
+    def __init__(self, folders, items_by_id=None):
         self.Folders = _FakeFolders(folders)
+        self._items_by_id = items_by_id or {}
+
+    def GetItemFromID(self, message_id: str):
+        return self._items_by_id[message_id]
 
 
 class _FakeApp:
@@ -112,3 +139,20 @@ def test_local_outlook_client_extracts_text_and_html_body():
 
     assert mails[0].body_text == "plain body"
     assert mails[0].body_html == "<p>html body</p>"
+
+
+def test_local_outlook_client_save_attachments_uses_unique_names(tmp_path):
+    a1 = _FakeAttachment("report.pdf")
+    a2 = _FakeAttachment("report.pdf")
+    a3 = _FakeAttachment("report.pdf")
+    item = _FakeItemWithAttachments((a1, a2, a3))
+    ns = _FakeNamespace((), items_by_id={"m1": item})
+    app = _FakeApp(ns)
+
+    client = LocalOutlookClient(platform_name="Windows", outlook_app=app)
+    saved = client.save_attachments("m1", tmp_path)
+
+    assert len(saved) == 3
+    assert saved[0].name == "report.pdf"
+    assert saved[1].name == "report_1.pdf"
+    assert saved[2].name == "report_2.pdf"
