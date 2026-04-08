@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Tuple
 
+from html_to_markdown import html_to_markdown
 from subject_grouper import MailLike
 
 
@@ -22,7 +23,9 @@ def _render_body(mail: MailLike) -> list[str]:
     if mail.body_text:
         return ["### Body", mail.body_text]
     if mail.body_html:
-        return ["### Body (HTML)", "```html", mail.body_html, "```"]
+        converted = html_to_markdown(mail.body_html)
+        if converted:
+            return ["### Body", converted]
     return ["### Body", "(empty)"]
 
 

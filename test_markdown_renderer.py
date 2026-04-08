@@ -144,13 +144,13 @@ def test_render_group_markdown_falls_back_to_html_body():
                 "a@example.com",
                 ("b@example.com",),
                 1_700_000_000,
-                body_html="<p>html body</p>",
+                body_html="<p>hello <b>world</b></p>",
             ),
         ),
     )
 
     content = render_group_markdown(group)
 
-    assert "### Body (HTML)" in content
-    assert "```html" in content
-    assert "<p>html body</p>" in content
+    assert "### Body" in content
+    assert "hello world" in content
+    assert "```html" not in content
