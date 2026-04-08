@@ -2,15 +2,28 @@
 
 Local tool to export Outlook emails into Markdown files.
 
-## Current status
+## Status
 
-- Phase 1 complete: subject normalization and subject-based grouping
-- Phase 2 in progress: markdown rendering for grouped messages
+Implemented:
+- Subject normalization and subject-based grouping
+- Group part split (time gap / participant overlap)
+- Markdown rendering with per-mail attachment metadata
+- Incremental export state store
+- Windows local Outlook client (win32com) for mail traversal
+- On-demand attachment download by message-id or subject-file
 
 ## Requirements
 
 - Python 3.12+
 - pytest
+- Windows + Outlook (for real export/fetch)
+- `pywin32` (for real Outlook COM integration)
+
+## Install (Windows)
+
+```bash
+pip install pywin32
+```
 
 ## Run tests
 
@@ -18,16 +31,33 @@ Local tool to export Outlook emails into Markdown files.
 python3 -m pytest -q
 ```
 
-## Implemented behavior (phase 1)
+## Export all mails to markdown
 
-- Normalize subjects by stripping `RE:` / `FW:` / `FWD:` prefixes
-- Group emails by normalized subject
-- Split grouped thread parts when:
-  - time gap exceeds 30 days, or
-  - participant overlap is below 50%
+```bash
+python3 main.py export \
+  --output ./exports/md \
+  --state ./exports/state/state.json \
+  --index ./exports/state/attachment-index.json
+```
 
-## Next steps
+## Fetch attachments on demand
 
-- Render grouped emails into `.md` files
-- Add attachment metadata sections
-- Add state-based incremental export
+By message id:
+
+```bash
+python3 main.py fetch-attachments \
+  --output ./exports/attachments \
+  --index ./exports/state/attachment-index.json \
+  --by message-id \
+  --value <MESSAGE_ID>
+```
+
+By subject markdown file:
+
+```bash
+python3 main.py fetch-attachments \
+  --output ./exports/attachments \
+  --index ./exports/state/attachment-index.json \
+  --by subject-file \
+  --value ./exports/md/topic__part1.md
+```
