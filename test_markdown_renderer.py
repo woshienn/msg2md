@@ -1,0 +1,69 @@
+from datetime import datetime, timezone
+
+from markdown_renderer import GroupedMail, render_group_markdown
+from subject_grouper import MailLike
+
+
+def _mail(mid: str, subject: str, sender: str, recipients: tuple[str, ...], ts: int) -> MailLike:
+    return MailLike(
+        message_id=mid,
+        subject=subject,
+        sender=sender,
+        recipients=recipients,
+        sent_ts=ts,
+    )
+
+
+def test_render_group_markdown_contains_header_and_count():
+    group = GroupedMail(
+        group_key="design review__part1",
+        subject="Design Review",
+        mails=(
+            _mail("1", "Design Review", "a@example.com", ("b@example.com",), 1_700_000_000),
+            _mail("2", "RE: Design Review", "b@example.com", ("a@example.com",), 1_700_000_100),
+        ),
+    )
+
+    content = render_group_markdown(group)
+
+    assert "# Design Review" in content
+    assert "- Group: design review__part1" in content
+    assert "- Mail count: 2" in content
+
+
+def test_render_group_markdown_orders_by_time_ascending():
+    newer = _mail("2", "Topic", "b@example.com", ("a@example.com",), 1_700_000_100)
+    older = _mail("1", "Topic", "a@example.com", ("b@example.com",), 1_700_000_000)
+
+    group = GroupedMail(
+        group_key="topic__part1",
+        subject="Topic",
+        mails=(newer, older),
+    )
+
+    content = render_group_markdown(group)
+
+    first_pos = content.find("## Mail 1")
+    older_id_pos = content.find("- Message-ID: 1")
+    newer_id_pos = content.find("- Message-ID: 2")
+
+    assert first_pos != -1
+    assert older_id_pos < newer_id_pos
+
+
+def test_render_group_markdown_includes_mail_fields():
+    ts = 1_700_000_000
+    group = GroupedMail(
+        group_key="topic__part1",
+        subject="Topic",
+        mails=(
+            _mail("1", "Topic", "a@example.com", ("b@example.com", "c@example.com"), ts),
+        ),
+    )
+
+    content = render_group_markdown(group)
+
+    iso = datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
+    assert "- From: a@example.com" in content
+    assert "- To: b@example.com, c@example.com" in content
+    assert f"- Date: {iso}" in content

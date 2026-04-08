@@ -1,0 +1,45 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Tuple
+
+from subject_grouper import MailLike
+
+
+@dataclass(frozen=True)
+class GroupedMail:
+    group_key: str
+    subject: str
+    mails: Tuple[MailLike, ...]
+
+
+def _format_ts(ts: int) -> str:
+    return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
+
+
+def render_group_markdown(group: GroupedMail) -> str:
+    ordered = tuple(sorted(group.mails, key=lambda m: m.sent_ts))
+    lines: list[str] = [
+        f"# {group.subject}",
+        "",
+        f"- Group: {group.group_key}",
+        f"- Mail count: {len(ordered)}",
+        "",
+    ]
+
+    for idx, mail in enumerate(ordered, start=1):
+        recipients = ", ".join(mail.recipients)
+        lines.extend(
+            [
+                f"## Mail {idx}",
+                f"- Message-ID: {mail.message_id}",
+                f"- Subject: {mail.subject}",
+                f"- From: {mail.sender}",
+                f"- To: {recipients}",
+                f"- Date: {_format_ts(mail.sent_ts)}",
+                "",
+            ]
+        )
+
+    return "\n".join(lines).rstrip() + "\n"
