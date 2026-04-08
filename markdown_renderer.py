@@ -18,6 +18,14 @@ def _format_ts(ts: int) -> str:
     return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
 
 
+def _render_body(mail: MailLike) -> list[str]:
+    if mail.body_text:
+        return ["### Body", mail.body_text]
+    if mail.body_html:
+        return ["### Body (HTML)", "```html", mail.body_html, "```"]
+    return ["### Body", "(empty)"]
+
+
 def render_group_markdown(group: GroupedMail) -> str:
     ordered = tuple(sorted(group.mails, key=lambda m: m.sent_ts))
     lines: list[str] = [
@@ -47,6 +55,8 @@ def render_group_markdown(group: GroupedMail) -> str:
             for attachment in mail.attachments:
                 lines.append(f"- {attachment.filename} ({attachment.size_bytes} bytes)")
 
+        lines.extend(_render_body(mail))
         lines.append("")
 
     return "\n".join(lines).rstrip() + "\n"
+

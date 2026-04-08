@@ -22,6 +22,8 @@ class MailLike:
     recipients: Tuple[str, ...]
     sent_ts: int
     attachments: Tuple[AttachmentMeta, ...] = ()
+    body_text: str = ""
+    body_html: str = ""
 
 
 def normalize_subject(subject: str) -> str:

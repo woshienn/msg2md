@@ -11,6 +11,8 @@ def _mail(
     recipients: tuple[str, ...],
     ts: int,
     attachments: tuple[AttachmentMeta, ...] = (),
+    body_text: str = "",
+    body_html: str = "",
 ) -> MailLike:
     return MailLike(
         message_id=mid,
@@ -19,6 +21,8 @@ def _mail(
         recipients=recipients,
         sent_ts=ts,
         attachments=attachments,
+        body_text=body_text,
+        body_html=body_html,
     )
 
 
@@ -103,3 +107,50 @@ def test_render_group_markdown_includes_attachment_metadata():
     assert "### Attachments" in content
     assert "- a.pdf (1024 bytes)" in content
     assert "- b.png (2048 bytes)" in content
+
+
+def test_render_group_markdown_prefers_text_body():
+    group = GroupedMail(
+        group_key="topic__part1",
+        subject="Topic",
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                body_text="plain body",
+                body_html="<p>html body</p>",
+            ),
+        ),
+    )
+
+    content = render_group_markdown(group)
+
+    assert "### Body" in content
+    assert "plain body" in content
+    assert "```html" not in content
+
+
+def test_render_group_markdown_falls_back_to_html_body():
+    group = GroupedMail(
+        group_key="topic__part1",
+        subject="Topic",
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                body_html="<p>html body</p>",
+            ),
+        ),
+    )
+
+    content = render_group_markdown(group)
+
+    assert "### Body (HTML)" in content
+    assert "```html" in content
+    assert "<p>html body</p>" in content

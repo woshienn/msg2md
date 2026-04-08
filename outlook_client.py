@@ -96,6 +96,8 @@ class LocalOutlookClient:
         sent_on = getattr(item, "SentOn", None)
         sent_ts = self._to_unix_timestamp(sent_on)
         attachments = self._extract_attachment_meta(item)
+        body_text = str(getattr(item, "Body", "") or "").strip()
+        body_html = str(getattr(item, "HTMLBody", "") or "").strip()
 
         return MailLike(
             message_id=message_id,
@@ -104,6 +106,8 @@ class LocalOutlookClient:
             recipients=recipients,
             sent_ts=sent_ts,
             attachments=attachments,
+            body_text=body_text,
+            body_html=body_html,
         )
 
     def _to_unix_timestamp(self, sent_on: Any) -> int:
