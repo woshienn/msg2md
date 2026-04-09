@@ -26,13 +26,44 @@ def _format_ts(ts: int, *, timezone_mode: str) -> str:
     return datetime.fromtimestamp(ts, tz=tz).isoformat()
 
 
+def _normalize_body_text(body_text: str) -> str:
+    stripped_lines = [line.rstrip() for line in body_text.splitlines()]
+    compacted: list[str] = []
+    previous_blank = True
+
+    for line in stripped_lines:
+        if not line.strip():
+            if not previous_blank:
+                compacted.append("")
+            previous_blank = True
+            continue
+
+        compacted.append(line)
+        previous_blank = False
+
+    return "\n".join(compacted).strip()
+
+
+def _should_prefer_html(mail: MailLike) -> bool:
+    return "<table" in mail.body_html.lower()
+
+
 def _render_body(mail: MailLike) -> list[str]:
-    if mail.body_text:
-        return ["### Body", mail.body_text]
+    plain = _normalize_body_text(mail.body_text) if mail.body_text else ""
+
+    if mail.body_html:
+        converted = html_to_markdown(mail.body_html)
+        if converted and (_should_prefer_html(mail) or not plain):
+            return ["### Body", converted]
+
+    if plain:
+        return ["### Body", plain]
+
     if mail.body_html:
         converted = html_to_markdown(mail.body_html)
         if converted:
             return ["### Body", converted]
+
     return ["### Body", "(empty)"]
 
 

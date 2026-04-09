@@ -158,7 +158,9 @@ def test_render_group_markdown_prefers_text_body():
     assert "```html" not in content
 
 
-def test_render_group_markdown_falls_back_to_html_body():
+
+
+def test_render_group_markdown_prefers_html_when_table_present():
     group = GroupedMail(
         group_key="topic__part1",
         subject="Topic",
@@ -169,13 +171,35 @@ def test_render_group_markdown_falls_back_to_html_body():
                 "a@example.com",
                 ("b@example.com",),
                 1_700_000_000,
-                body_html="<p>hello <b>world</b></p>",
+                body_text="plain body without table",
+                body_html="<table><tr><th>Name</th><th>Value</th></tr><tr><td>A</td><td>1</td></tr></table>",
             ),
         ),
     )
 
     content = render_group_markdown(group)
 
-    assert "### Body" in content
-    assert "hello world" in content
-    assert "```html" not in content
+    assert "| Name | Value |" in content
+    assert "| A | 1 |" in content
+
+
+def test_render_group_markdown_compacts_excessive_blank_lines_in_text_body():
+    group = GroupedMail(
+        group_key="topic__part1",
+        subject="Topic",
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                body_text="line1\n\n\n\nline2\n\n\nline3\n",
+            ),
+        ),
+    )
+
+    content = render_group_markdown(group)
+
+    assert "line1\n\nline2\n\nline3" in content
+    assert "\n\n\n" not in content
