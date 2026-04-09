@@ -12,6 +12,10 @@ from subject_grouper import AttachmentMeta, MailLike
 MAIL_ITEM_CLASS = 43
 
 
+class FolderSelectorError(ValueError):
+    pass
+
+
 @dataclass(frozen=True)
 class SavedAttachment:
     filename: str
@@ -31,9 +35,27 @@ class LocalOutlookClient:
         app = self._outlook_app or self._create_outlook_application()
         namespace = app.GetNamespace("MAPI")
         selected = self._normalize_folders(folders)
+        root_folders = tuple(namespace.Folders)
+        root_names = tuple(
+            self._normalize_folder_path(str(getattr(root, "Name", "") or ""))
+            for root in root_folders
+        )
 
-        for root_folder in namespace.Folders:
-            yield from self._iter_folder_mails(root_folder, selected=selected, parent_path="")
+        if selected is not None:
+            has_match = any(
+                self._has_folder_match(root, selected=selected, parent_path="", root_names=root_names)
+                for root in root_folders
+            )
+            if not has_match:
+                raise FolderSelectorError(f"No Outlook folders matched selectors: {', '.join(folders or ())}")
+
+        for root_folder in root_folders:
+            yield from self._iter_folder_mails(
+                root_folder,
+                selected=selected,
+                parent_path="",
+                root_names=root_names,
+            )
 
     def save_attachments(self, message_id: str, output_dir: Path) -> Tuple[Path, ...]:
         current_platform = (self._platform_name or platform.system()).lower()
@@ -75,35 +97,77 @@ class LocalOutlookClient:
         if not folders:
             return None
         normalized = tuple(self._normalize_folder_path(folder) for folder in folders if folder.strip())
-        return normalized or None
+        if not normalized:
+            raise FolderSelectorError("Folder selectors cannot be blank")
+        return normalized
 
     def _normalize_folder_path(self, value: str) -> str:
         parts = [part.strip().lower() for part in value.replace("\\", "/").split("/") if part.strip()]
         return "/".join(parts)
 
-    def _path_matches(self, current_path: str, selected: tuple[str, ...] | None) -> bool:
+    def _path_matches(
+        self,
+        current_path: str,
+        selected: tuple[str, ...] | None,
+        root_names: tuple[str, ...],
+    ) -> bool:
         if selected is None:
             return True
 
-        wrapped_current = f"/{current_path}/"
+        current_parts = [part for part in current_path.split("/") if part]
+        if not current_parts:
+            return False
+
+        for target in selected:
+            target_parts = [part for part in target.split("/") if part]
+            if not target_parts:
+                continue
+
+            anchored = target_parts[0] in root_names
+            if anchored and len(current_parts) >= len(target_parts):
+                if current_parts[: len(target_parts)] == target_parts:
+                    return True
+
+            max_start = len(current_parts) - len(target_parts)
+            for start in range(max_start + 1):
+                if current_parts[start : start + len(target_parts)] == target_parts:
+                    return True
+
+        return False
+
+    def _has_folder_match(
+        self,
+        folder: Any,
+        *,
+        selected: tuple[str, ...],
+        parent_path: str,
+        root_names: tuple[str, ...],
+    ) -> bool:
+        folder_name = str(getattr(folder, "Name", "") or "").strip()
+        segment = self._normalize_folder_path(folder_name) if folder_name else ""
+        current_path = "/".join(part for part in (parent_path, segment) if part)
+
+        if self._path_matches(current_path, selected, root_names):
+            return True
+
         return any(
-            current_path == target
-            or current_path.endswith(f"/{target}")
-            or f"/{target}/" in wrapped_current
-            for target in selected
+            self._has_folder_match(child, selected=selected, parent_path=current_path, root_names=root_names)
+            for child in folder.Folders
         )
+
     def _iter_folder_mails(
         self,
         folder: Any,
         *,
         selected: tuple[str, ...] | None,
         parent_path: str,
+        root_names: tuple[str, ...],
     ) -> Iterator[MailLike]:
         folder_name = str(getattr(folder, "Name", "") or "").strip()
         segment = self._normalize_folder_path(folder_name) if folder_name else ""
         current_path = "/".join(part for part in (parent_path, segment) if part)
 
-        if self._path_matches(current_path, selected):
+        if self._path_matches(current_path, selected, root_names):
             for item in folder.Items:
                 if getattr(item, "Class", None) != MAIL_ITEM_CLASS:
                     continue
@@ -113,7 +177,12 @@ class LocalOutlookClient:
                     yield mail
 
         for child in folder.Folders:
-            yield from self._iter_folder_mails(child, selected=selected, parent_path=current_path)
+            yield from self._iter_folder_mails(
+                child,
+                selected=selected,
+                parent_path=current_path,
+                root_names=root_names,
+            )
 
     def _to_maillike(self, item: Any) -> MailLike | None:
         message_id = str(getattr(item, "EntryID", "") or "").strip()
@@ -154,16 +223,36 @@ class LocalOutlookClient:
         return 0
 
     def _extract_attachment_meta(self, item: Any) -> Tuple[AttachmentMeta, ...]:
-        attachments = getattr(item, "Attachments", None)
+        try:
+            attachments = getattr(item, "Attachments", None)
+        except Exception:
+            return ()
         if attachments is None:
             return ()
 
-        count = int(getattr(attachments, "Count", 0))
+        try:
+            count = int(getattr(attachments, "Count", 0))
+        except Exception:
+            return ()
+
         result: list[AttachmentMeta] = []
         for index in range(1, count + 1):
-            attachment = attachments.Item(index)
-            filename = str(getattr(attachment, "FileName", "attachment.bin") or "attachment.bin").strip() or "attachment.bin"
-            size_bytes = int(getattr(attachment, "Size", 0) or 0)
+            try:
+                attachment = attachments.Item(index)
+            except Exception:
+                continue
+            try:
+                raw_filename = getattr(attachment, "FileName", "attachment.bin")
+                filename = str(raw_filename or "attachment.bin").strip() or "attachment.bin"
+            except Exception:
+                filename = "attachment.bin"
+
+            try:
+                raw_size = getattr(attachment, "Size", 0)
+                size_bytes = int(raw_size or 0)
+            except Exception:
+                size_bytes = 0
+
             result.append(AttachmentMeta(filename=filename, size_bytes=size_bytes))
         return tuple(result)
 

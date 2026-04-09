@@ -1,6 +1,6 @@
 import pytest
 
-from outlook_client import LocalOutlookClient
+from outlook_client import FolderSelectorError, LocalOutlookClient
 
 
 class _FakeMailItem:
@@ -23,6 +23,12 @@ class _FakeMailItem:
         self.SentOn = ts
         self.Body = body
         self.HTMLBody = html_body
+
+
+class _FakeMailItemWithBrokenAttachmentsProperty(_FakeMailItem):
+    @property
+    def Attachments(self):
+        raise RuntimeError("cannot read attachments")
 
 
 class _FakeItems:
@@ -51,7 +57,23 @@ class _FakeFolder:
 class _FakeAttachment:
     def __init__(self, filename: str):
         self.FileName = filename
+        self.Size = 123
         self.saved_to: str | None = None
+
+    def SaveAsFile(self, path: str):
+        self.saved_to = path
+
+
+class _FakeBrokenAttachment:
+    saved_to: str | None = None
+
+    @property
+    def FileName(self):
+        raise RuntimeError("cannot read filename")
+
+    @property
+    def Size(self):
+        raise RuntimeError("cannot read size")
 
     def SaveAsFile(self, path: str):
         self.saved_to = path
@@ -64,6 +86,22 @@ class _FakeAttachments:
 
     def Item(self, index: int):
         return self._attachments[index - 1]
+
+
+class _FakeAttachmentsWithBrokenCount:
+    def Item(self, index: int):
+        raise RuntimeError("unexpected")
+
+    @property
+    def Count(self):
+        raise RuntimeError("cannot read count")
+
+
+class _FakeAttachmentsWithBrokenItem:
+    Count = 1
+
+    def Item(self, index: int):
+        raise RuntimeError("cannot get item")
 
 
 class _FakeItemWithAttachments:
@@ -151,6 +189,97 @@ def test_local_outlook_client_filters_selected_folders():
     assert mails[0].message_id == "archive-1"
 
 
+def test_local_outlook_client_raises_for_unmatched_folder_selector():
+    inbox = _FakeFolder(name="Inbox", items=(), folders=())
+    root = _FakeFolder(name="Mailbox", items=(), folders=(inbox,))
+    ns = _FakeNamespace((root,))
+    app = _FakeApp(ns)
+
+    client = LocalOutlookClient(platform_name="Windows", outlook_app=app)
+
+    with pytest.raises(FolderSelectorError):
+        tuple(client.iter_all_mails(folders=("DoesNotExist",)))
+
+
+def test_local_outlook_client_raises_for_blank_folder_selector():
+    inbox = _FakeFolder(name="Inbox", items=(), folders=())
+    root = _FakeFolder(name="Mailbox", items=(), folders=(inbox,))
+    ns = _FakeNamespace((root,))
+    app = _FakeApp(ns)
+
+    client = LocalOutlookClient(platform_name="Windows", outlook_app=app)
+
+    with pytest.raises(FolderSelectorError):
+        tuple(client.iter_all_mails(folders=("   ",)))
+
+
+def test_local_outlook_client_matches_folder_selector_case_and_separator_insensitive():
+    archive_mail = _FakeMailItem(
+        entry_id="archive-1",
+        subject="Archive Topic",
+        sender="a@example.com",
+        to="b@example.com",
+        ts=1_700_000_100,
+    )
+    archive_2026 = _FakeFolder(name="2026", items=(archive_mail,), folders=())
+    archive = _FakeFolder(name="Archive", items=(), folders=(archive_2026,))
+    root = _FakeFolder(name="Mailbox", items=(), folders=(archive,))
+
+    ns = _FakeNamespace((root,))
+    app = _FakeApp(ns)
+    client = LocalOutlookClient(platform_name="Windows", outlook_app=app)
+
+    mails = tuple(client.iter_all_mails(folders=("archive\\2026",)))
+
+    assert len(mails) == 1
+    assert mails[0].message_id == "archive-1"
+
+
+def test_local_outlook_client_selector_matches_relative_path_when_root_name_collides():
+    archive_root = _FakeFolder(name="Archive", items=(), folders=())
+    archive_mail = _FakeMailItem(
+        entry_id="archive-1",
+        subject="Archive Topic",
+        sender="a@example.com",
+        to="b@example.com",
+        ts=1_700_000_100,
+    )
+    archive_2026 = _FakeFolder(name="2026", items=(archive_mail,), folders=())
+    nested_archive = _FakeFolder(name="Archive", items=(), folders=(archive_2026,))
+    mailbox_root = _FakeFolder(name="Mailbox", items=(), folders=(nested_archive,))
+
+    ns = _FakeNamespace((archive_root, mailbox_root))
+    app = _FakeApp(ns)
+    client = LocalOutlookClient(platform_name="Windows", outlook_app=app)
+
+    mails = tuple(client.iter_all_mails(folders=("Archive/2026",)))
+
+    assert len(mails) == 1
+    assert mails[0].message_id == "archive-1"
+
+
+def test_local_outlook_client_accepts_root_prefixed_selector():
+    archive_mail = _FakeMailItem(
+        entry_id="archive-1",
+        subject="Archive Topic",
+        sender="a@example.com",
+        to="b@example.com",
+        ts=1_700_000_100,
+    )
+    archive_2026 = _FakeFolder(name="2026", items=(archive_mail,), folders=())
+    archive = _FakeFolder(name="Archive", items=(), folders=(archive_2026,))
+    root = _FakeFolder(name="Mailbox", items=(), folders=(archive,))
+
+    ns = _FakeNamespace((root,))
+    app = _FakeApp(ns)
+    client = LocalOutlookClient(platform_name="Windows", outlook_app=app)
+
+    mails = tuple(client.iter_all_mails(folders=("Mailbox/Archive/2026",)))
+
+    assert len(mails) == 1
+    assert mails[0].message_id == "archive-1"
+
+
 def test_local_outlook_client_extracts_text_and_html_body():
     mail = _FakeMailItem(
         entry_id="m1",
@@ -171,6 +300,103 @@ def test_local_outlook_client_extracts_text_and_html_body():
 
     assert mails[0].body_text == "plain body"
     assert mails[0].body_html == "<p>html body</p>"
+
+
+def test_local_outlook_client_handles_attachment_property_errors_in_metadata():
+    class _MailWithBrokenAttachment(_FakeMailItem):
+        def __init__(self):
+            super().__init__(
+                entry_id="m1",
+                subject="Topic",
+                sender="a@example.com",
+                to="b@example.com",
+                ts=1_700_000_000,
+            )
+            self.Attachments = _FakeAttachments((_FakeBrokenAttachment(),))
+
+    mail = _MailWithBrokenAttachment()
+    nested = _FakeFolder(name="Nested", items=(mail,), folders=())
+    root = _FakeFolder(name="Mailbox", items=(), folders=(nested,))
+    ns = _FakeNamespace((root,))
+    app = _FakeApp(ns)
+
+    client = LocalOutlookClient(platform_name="Windows", outlook_app=app)
+    mails = tuple(client.iter_all_mails())
+
+    assert len(mails) == 1
+    assert len(mails[0].attachments) == 1
+    assert mails[0].attachments[0].filename == "attachment.bin"
+    assert mails[0].attachments[0].size_bytes == 0
+
+
+def test_local_outlook_client_handles_attachment_collection_count_error():
+    class _MailWithBrokenAttachmentCount(_FakeMailItem):
+        def __init__(self):
+            super().__init__(
+                entry_id="m1",
+                subject="Topic",
+                sender="a@example.com",
+                to="b@example.com",
+                ts=1_700_000_000,
+            )
+            self.Attachments = _FakeAttachmentsWithBrokenCount()
+
+    mail = _MailWithBrokenAttachmentCount()
+    nested = _FakeFolder(name="Nested", items=(mail,), folders=())
+    root = _FakeFolder(name="Mailbox", items=(), folders=(nested,))
+    ns = _FakeNamespace((root,))
+    app = _FakeApp(ns)
+
+    client = LocalOutlookClient(platform_name="Windows", outlook_app=app)
+    mails = tuple(client.iter_all_mails())
+
+    assert len(mails) == 1
+    assert mails[0].attachments == ()
+
+
+def test_local_outlook_client_handles_attachment_collection_item_error():
+    class _MailWithBrokenAttachmentItem(_FakeMailItem):
+        def __init__(self):
+            super().__init__(
+                entry_id="m1",
+                subject="Topic",
+                sender="a@example.com",
+                to="b@example.com",
+                ts=1_700_000_000,
+            )
+            self.Attachments = _FakeAttachmentsWithBrokenItem()
+
+    mail = _MailWithBrokenAttachmentItem()
+    nested = _FakeFolder(name="Nested", items=(mail,), folders=())
+    root = _FakeFolder(name="Mailbox", items=(), folders=(nested,))
+    ns = _FakeNamespace((root,))
+    app = _FakeApp(ns)
+
+    client = LocalOutlookClient(platform_name="Windows", outlook_app=app)
+    mails = tuple(client.iter_all_mails())
+
+    assert len(mails) == 1
+    assert mails[0].attachments == ()
+
+
+def test_local_outlook_client_handles_attachments_property_error():
+    mail = _FakeMailItemWithBrokenAttachmentsProperty(
+        entry_id="m1",
+        subject="Topic",
+        sender="a@example.com",
+        to="b@example.com",
+        ts=1_700_000_000,
+    )
+    nested = _FakeFolder(name="Nested", items=(mail,), folders=())
+    root = _FakeFolder(name="Mailbox", items=(), folders=(nested,))
+    ns = _FakeNamespace((root,))
+    app = _FakeApp(ns)
+
+    client = LocalOutlookClient(platform_name="Windows", outlook_app=app)
+    mails = tuple(client.iter_all_mails())
+
+    assert len(mails) == 1
+    assert mails[0].attachments == ()
 
 
 def test_local_outlook_client_save_attachments_uses_unique_names(tmp_path):

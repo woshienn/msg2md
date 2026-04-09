@@ -5,6 +5,7 @@ import pytest
 
 from attachment_fetcher import FetchStats
 from main import ExportStats, main
+from outlook_client import FolderSelectorError
 
 
 def _ts(day: str, *, end_of_day: bool = False) -> int:
@@ -121,6 +122,53 @@ def test_main_export_rejects_inverted_range(monkeypatch, tmp_path: Path):
             ]
         )
 
+    assert exc.value.code == 2
+
+
+def test_main_export_rejects_blank_folder_selectors(monkeypatch, tmp_path: Path):
+    monkeypatch.setattr(
+        "main.export_all",
+        lambda *args, **kwargs: (_ for _ in ()).throw(FolderSelectorError("Folder selectors cannot be blank")),
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        main(
+            [
+                "export",
+                "--output",
+                str(tmp_path / "out"),
+                "--state",
+                str(tmp_path / "state.json"),
+                "--index",
+                str(tmp_path / "attachment-index.json"),
+                "--folders",
+                "   ",
+            ]
+        )
+
+    assert exc.value.code == 2
+
+
+def test_main_export_rejects_unmatched_folders(monkeypatch, tmp_path: Path):
+    monkeypatch.setattr(
+        "main.export_all",
+        lambda *args, **kwargs: (_ for _ in ()).throw(FolderSelectorError("No Outlook folders matched selectors: X")),
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        main(
+            [
+                "export",
+                "--output",
+                str(tmp_path / "out"),
+                "--state",
+                str(tmp_path / "state.json"),
+                "--index",
+                str(tmp_path / "attachment-index.json"),
+                "--folders",
+                "X",
+            ]
+        )
     assert exc.value.code == 2
 
 

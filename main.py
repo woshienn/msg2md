@@ -10,7 +10,7 @@ from typing import Dict, Iterable, Iterator, Protocol, Tuple
 from attachment_fetcher import FetchStats, fetch_attachments
 from attachment_indexer import AttachmentIndex
 from markdown_renderer import GroupedMail, render_group_markdown
-from outlook_client import LocalOutlookClient
+from outlook_client import FolderSelectorError, LocalOutlookClient
 from state_store import StateStore
 from subject_grouper import MailLike, group_key, normalize_subject
 
@@ -170,15 +170,18 @@ def main(argv: Iterable[str] | None = None) -> int:
         if since_ts is not None and until_ts is not None and since_ts > until_ts:
             parser.error("--since must be less than or equal to --until")
         folders = tuple(args.folders) if args.folders else None
-        stats = export_all(
-            output_dir=args.output,
-            state_path=args.state,
-            index_path=args.index,
-            source=LocalOutlookClient(),
-            since_ts=since_ts,
-            until_ts=until_ts,
-            folders=folders,
-        )
+        try:
+            stats = export_all(
+                output_dir=args.output,
+                state_path=args.state,
+                index_path=args.index,
+                source=LocalOutlookClient(),
+                since_ts=since_ts,
+                until_ts=until_ts,
+                folders=folders,
+            )
+        except FolderSelectorError as exc:
+            parser.error(str(exc))
         print(
             f"total={stats.total} exported={stats.exported} skipped={stats.skipped} files={stats.files_written}"
         )
