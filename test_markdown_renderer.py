@@ -63,7 +63,7 @@ def test_render_group_markdown_orders_by_time_ascending():
     assert older_id_pos < newer_id_pos
 
 
-def test_render_group_markdown_includes_mail_fields():
+def test_render_group_markdown_includes_mail_fields_utc():
     ts = 1_700_000_000
     group = GroupedMail(
         group_key="topic__part1",
@@ -73,7 +73,7 @@ def test_render_group_markdown_includes_mail_fields():
         ),
     )
 
-    content = render_group_markdown(group)
+    content = render_group_markdown(group, timezone_mode="utc")
 
     iso = datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
     assert "- From: a@example.com" in content
@@ -107,6 +107,31 @@ def test_render_group_markdown_includes_attachment_metadata():
     assert "### Attachments" in content
     assert "- a.pdf (1024 bytes)" in content
     assert "- b.png (2048 bytes)" in content
+
+
+def test_render_group_markdown_includes_attachment_links_when_provided():
+    group = GroupedMail(
+        group_key="topic__part1",
+        subject="Topic",
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                attachments=(AttachmentMeta(filename="a.pdf", size_bytes=1024),),
+            ),
+        ),
+    )
+
+    content = render_group_markdown(
+        group,
+        attachment_links_by_message_id={"1": ("topic__part1.attachments/1/a.pdf",)},
+    )
+
+    assert "- Attachment count: 1" in content
+    assert "- [a.pdf](topic__part1.attachments/1/a.pdf) (1024 bytes)" in content
 
 
 def test_render_group_markdown_prefers_text_body():

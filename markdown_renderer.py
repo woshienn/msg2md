@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Tuple
+from typing import Mapping, Tuple
 
 from html_to_markdown import html_to_markdown
 from subject_grouper import MailLike
@@ -15,8 +15,15 @@ class GroupedMail:
     mails: Tuple[MailLike, ...]
 
 
-def _format_ts(ts: int) -> str:
-    return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
+def _tzinfo_for_mode(mode: str):
+    if mode == "utc":
+        return timezone.utc
+    return datetime.now().astimezone().tzinfo or timezone.utc
+
+
+def _format_ts(ts: int, *, timezone_mode: str) -> str:
+    tz = _tzinfo_for_mode(timezone_mode)
+    return datetime.fromtimestamp(ts, tz=tz).isoformat()
 
 
 def _render_body(mail: MailLike) -> list[str]:
@@ -29,8 +36,39 @@ def _render_body(mail: MailLike) -> list[str]:
     return ["### Body", "(empty)"]
 
 
-def render_group_markdown(group: GroupedMail) -> str:
+def _attachment_lines(mail: MailLike, links: tuple[str, ...]) -> list[str]:
+    if not mail.attachments and not links:
+        return []
+
+    lines = ["### Attachments"]
+    max_len = max(len(mail.attachments), len(links))
+
+    for index in range(max_len):
+        attachment = mail.attachments[index] if index < len(mail.attachments) else None
+        link = links[index] if index < len(links) else None
+
+        if attachment is not None and link is not None:
+            lines.append(f"- [{attachment.filename}]({link}) ({attachment.size_bytes} bytes)")
+            continue
+
+        if attachment is not None:
+            lines.append(f"- {attachment.filename} ({attachment.size_bytes} bytes)")
+            continue
+
+        fallback_name = link.split("/")[-1] if link else "attachment"
+        lines.append(f"- [{fallback_name}]({link})")
+
+    return lines
+
+
+def render_group_markdown(
+    group: GroupedMail,
+    *,
+    timezone_mode: str = "local",
+    attachment_links_by_message_id: Mapping[str, tuple[str, ...]] | None = None,
+) -> str:
     ordered = tuple(sorted(group.mails, key=lambda m: m.sent_ts))
+    links_by_message_id = attachment_links_by_message_id or {}
     lines: list[str] = [
         f"# {group.subject}",
         "",
@@ -41,6 +79,8 @@ def render_group_markdown(group: GroupedMail) -> str:
 
     for idx, mail in enumerate(ordered, start=1):
         recipients = ", ".join(mail.recipients)
+        links = links_by_message_id.get(mail.message_id, ())
+        attachment_count = len(links) if links else len(mail.attachments)
         lines.extend(
             [
                 f"## Mail {idx}",
@@ -48,16 +88,12 @@ def render_group_markdown(group: GroupedMail) -> str:
                 f"- Subject: {mail.subject}",
                 f"- From: {mail.sender}",
                 f"- To: {recipients}",
-                f"- Date: {_format_ts(mail.sent_ts)}",
-                f"- Attachment count: {len(mail.attachments)}",
+                f"- Date: {_format_ts(mail.sent_ts, timezone_mode=timezone_mode)}",
+                f"- Attachment count: {attachment_count}",
             ]
         )
 
-        if mail.attachments:
-            lines.append("### Attachments")
-            for attachment in mail.attachments:
-                lines.append(f"- {attachment.filename} ({attachment.size_bytes} bytes)")
-
+        lines.extend(_attachment_lines(mail, links))
         lines.extend(_render_body(mail))
         lines.append("")
 

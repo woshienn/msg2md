@@ -3,22 +3,49 @@ from pathlib import Path
 
 from attachment_indexer import AttachmentIndex
 from main import FakeMailSource, _safe_filename, export_all
-from subject_grouper import MailLike
+from subject_grouper import AttachmentMeta, MailLike
 
 
-def _mail(mid: str, subject: str, sender: str, recipients: tuple[str, ...], ts: int) -> MailLike:
+def _mail(
+    mid: str,
+    subject: str,
+    sender: str,
+    recipients: tuple[str, ...],
+    ts: int,
+    attachments: tuple[AttachmentMeta, ...] = (),
+) -> MailLike:
     return MailLike(
         message_id=mid,
         subject=subject,
         sender=sender,
         recipients=recipients,
         sent_ts=ts,
+        attachments=attachments,
     )
 
 
 def _ts(day: str) -> int:
     value = datetime.strptime(day, "%Y-%m-%d")
     return int(value.replace(tzinfo=timezone.utc).timestamp())
+
+
+def _day(ts: int) -> str:
+    return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d")
+
+
+class _FakeAttachmentMailSource:
+    def __init__(self, mails: tuple[MailLike, ...], attachments_by_message_id: dict[str, tuple[str, ...]]):
+        self._mails = mails
+        self._attachments_by_message_id = attachments_by_message_id
+        self.saved_calls: list[tuple[str, Path]] = []
+
+    def iter_all_mails(self, folders=None):
+        return iter(self._mails)
+
+    def save_attachments(self, message_id: str, output_dir: Path) -> tuple[Path, ...]:
+        self.saved_calls = [*self.saved_calls, (message_id, output_dir)]
+        names = self._attachments_by_message_id.get(message_id, ())
+        return tuple(output_dir / name for name in names)
 
 
 def test_export_all_writes_grouped_markdown_and_state(tmp_path: Path):
@@ -32,14 +59,20 @@ def test_export_all_writes_grouped_markdown_and_state(tmp_path: Path):
         )
     )
 
-    stats = export_all(output_dir=output_dir, state_path=state_path, index_path=index_path, source=source)
+    stats = export_all(
+        output_dir=output_dir,
+        state_path=state_path,
+        index_path=index_path,
+        source=source,
+        timezone_mode="utc",
+    )
 
     assert stats.total == 2
     assert stats.exported == 2
     assert stats.skipped == 0
     assert stats.files_written == 1
 
-    md_file = output_dir / "design review__part1.md"
+    md_file = output_dir / _day(1_700_000_000) / "design review__part1.md"
     assert md_file.exists()
     content = md_file.read_text(encoding="utf-8")
     assert "- Mail count: 2" in content
@@ -56,8 +89,20 @@ def test_export_all_is_idempotent_for_same_messages(tmp_path: Path):
         _mail("2", "RE: Topic", "b@example.com", ("a@example.com",), 1_700_000_100),
     )
 
-    first = export_all(output_dir=output_dir, state_path=state_path, index_path=index_path, source=FakeMailSource(mails=mails))
-    second = export_all(output_dir=output_dir, state_path=state_path, index_path=index_path, source=FakeMailSource(mails=mails))
+    first = export_all(
+        output_dir=output_dir,
+        state_path=state_path,
+        index_path=index_path,
+        source=FakeMailSource(mails=mails),
+        timezone_mode="utc",
+    )
+    second = export_all(
+        output_dir=output_dir,
+        state_path=state_path,
+        index_path=index_path,
+        source=FakeMailSource(mails=mails),
+        timezone_mode="utc",
+    )
 
     assert first.exported == 2
     assert second.exported == 0
@@ -69,18 +114,26 @@ def test_export_all_splits_parts_for_large_time_gap(tmp_path: Path):
     output_dir = tmp_path / "out"
     state_path = tmp_path / "state" / "state.json"
     index_path = tmp_path / "state" / "attachment-index.json"
+    first_ts = 1_700_000_000
+    second_ts = 1_700_000_000 + 31 * 24 * 3600
     source = FakeMailSource(
         mails=(
-            _mail("1", "status sync", "a@example.com", ("b@example.com",), 1_700_000_000),
-            _mail("2", "RE: status sync", "a@example.com", ("b@example.com",), 1_700_000_000 + 31 * 24 * 3600),
+            _mail("1", "status sync", "a@example.com", ("b@example.com",), first_ts),
+            _mail("2", "RE: status sync", "a@example.com", ("b@example.com",), second_ts),
         )
     )
 
-    stats = export_all(output_dir=output_dir, state_path=state_path, index_path=index_path, source=source)
+    stats = export_all(
+        output_dir=output_dir,
+        state_path=state_path,
+        index_path=index_path,
+        source=source,
+        timezone_mode="utc",
+    )
 
     assert stats.files_written == 2
-    assert (output_dir / "status sync__part1.md").exists()
-    assert (output_dir / "status sync__part2.md").exists()
+    assert (output_dir / _day(first_ts) / "status sync__part1.md").exists()
+    assert (output_dir / _day(second_ts) / "status sync__part2.md").exists()
 
 
 def test_export_all_writes_attachment_index(tmp_path: Path):
@@ -93,7 +146,13 @@ def test_export_all_writes_attachment_index(tmp_path: Path):
         )
     )
 
-    export_all(output_dir=output_dir, state_path=state_path, index_path=index_path, source=source)
+    export_all(
+        output_dir=output_dir,
+        state_path=state_path,
+        index_path=index_path,
+        source=source,
+        timezone_mode="utc",
+    )
 
     index = AttachmentIndex(index_path)
     assert index.message_ids_for_group("topic__part1") == ("1",)
@@ -120,12 +179,108 @@ def test_export_all_filters_with_since_and_until(tmp_path: Path):
         index_path=index_path,
         source=source,
         since_ts=_ts("2026-01-10"),
-        until_ts=_ts("2026-01-20",) + 23 * 3600 + 59 * 60 + 59,
+        until_ts=_ts("2026-01-20") + 23 * 3600 + 59 * 60 + 59,
+        timezone_mode="utc",
     )
 
     assert stats.total == 6
     assert stats.exported == 4
     assert stats.skipped == 2
+
+
+def test_export_all_with_attachments_writes_links_and_counts(tmp_path: Path):
+    output_dir = tmp_path / "out"
+    state_path = tmp_path / "state" / "state.json"
+    index_path = tmp_path / "state" / "attachment-index.json"
+
+    source = _FakeAttachmentMailSource(
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                attachments=(AttachmentMeta(filename="a.pdf", size_bytes=100),),
+            ),
+            _mail(
+                "2",
+                "RE: Topic",
+                "b@example.com",
+                ("a@example.com",),
+                1_700_000_100,
+                attachments=(AttachmentMeta(filename="b.png", size_bytes=200),),
+            ),
+        ),
+        attachments_by_message_id={
+            "1": ("a.pdf",),
+            "2": ("b.png",),
+        },
+    )
+
+    stats = export_all(
+        output_dir=output_dir,
+        state_path=state_path,
+        index_path=index_path,
+        source=source,
+        timezone_mode="utc",
+        with_attachments=True,
+    )
+
+    assert stats.attachments_downloaded == 2
+    assert len(source.saved_calls) == 2
+
+    md_file = output_dir / _day(1_700_000_000) / "topic__part1.md"
+    content = md_file.read_text(encoding="utf-8")
+    assert "[a.pdf](topic__part1.attachments/1/a.pdf) (100 bytes)" in content
+    assert "[b.png](topic__part1.attachments/2/b.png) (200 bytes)" in content
+
+
+
+
+def test_export_all_does_not_mark_state_when_write_fails(tmp_path: Path):
+    output_dir = tmp_path / "out"
+    state_path = tmp_path / "state" / "state.json"
+    index_path = tmp_path / "state" / "attachment-index.json"
+    source = FakeMailSource(
+        mails=(
+            _mail("1", "Topic", "a@example.com", ("b@example.com",), 1_700_000_000),
+        )
+    )
+
+    class _BrokenPath:
+        def write_text(self, *args, **kwargs):
+            raise OSError("disk full")
+
+    class _BrokenDateDir:
+        def __truediv__(self, _name):
+            return _BrokenPath()
+
+        def mkdir(self, *args, **kwargs):
+            return None
+
+    class _BrokenOutputDir:
+        def __truediv__(self, _name):
+            return _BrokenDateDir()
+
+        def mkdir(self, *args, **kwargs):
+            return None
+
+    try:
+        export_all(
+            output_dir=_BrokenOutputDir(),
+            state_path=state_path,
+            index_path=index_path,
+            source=source,
+            timezone_mode="utc",
+        )
+        assert False, "expected OSError"
+    except OSError:
+        pass
+
+    store = AttachmentIndex(index_path)
+    assert store.message_ids_for_group("topic__part1") == ()
+    assert not state_path.exists()
 
 
 def test_safe_filename_replaces_invalid_characters():

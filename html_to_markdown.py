@@ -11,15 +11,63 @@ class _SimpleHtmlToMarkdownParser(HTMLParser):
         self._current_link: str | None = None
         self._current_link_text: list[str] = []
 
+        self._in_table = False
+        self._table_rows: list[list[str]] = []
+        self._current_row: list[str] | None = None
+        self._current_cell: list[str] | None = None
+
+        self._ignored_tag_depth = 0
+
+    def _append_text(self, value: str) -> None:
+        if self._current_cell is not None:
+            self._current_cell.append(value)
+            return
+        self._parts.append(value)
+
+    def _flush_link(self) -> None:
+        if self._current_link is None:
+            return
+        text = "".join(self._current_link_text).strip()
+        if text and self._current_link:
+            self._append_text(f"[{text}]({self._current_link})")
+        elif text:
+            self._append_text(text)
+        self._current_link = None
+        self._current_link_text = []
+
     def handle_starttag(self, tag: str, attrs) -> None:
         lowered = tag.lower()
-        if lowered == "br":
-            self._parts.append("\n")
+
+        if lowered in ("script", "style", "head"):
+            self._ignored_tag_depth += 1
             return
+        if self._ignored_tag_depth > 0:
+            return
+
+        if lowered == "table":
+            self._in_table = True
+            self._table_rows = []
+            self._current_row = None
+            self._current_cell = None
+            return
+
+        if self._in_table and lowered == "tr":
+            self._current_row = []
+            return
+
+        if self._in_table and lowered in ("th", "td"):
+            self._current_cell = []
+            return
+
+        if lowered == "br":
+            self._append_text("\n")
+            return
+
         if lowered == "p":
             if self._parts and not self._parts[-1].endswith("\n"):
                 self._parts.append("\n")
             return
+
         if lowered == "a":
             href = ""
             for key, value in attrs:
@@ -31,34 +79,102 @@ class _SimpleHtmlToMarkdownParser(HTMLParser):
 
     def handle_endtag(self, tag: str) -> None:
         lowered = tag.lower()
+
+        if lowered in ("script", "style", "head"):
+            if self._ignored_tag_depth > 0:
+                self._ignored_tag_depth -= 1
+            return
+        if self._ignored_tag_depth > 0:
+            return
+
         if lowered == "p":
             self._parts.append("\n")
             return
+
         if lowered == "a":
-            if self._current_link is None:
+            self._flush_link()
+            return
+
+        if self._in_table and lowered in ("th", "td"):
+            if self._current_cell is None or self._current_row is None:
                 return
-            text = "".join(self._current_link_text).strip()
-            if text and self._current_link:
-                self._parts.append(f"[{text}]({self._current_link})")
-            elif text:
-                self._parts.append(text)
-            self._current_link = None
-            self._current_link_text = []
+            raw_text = "".join(self._current_cell)
+            compact = " ".join(unescape(raw_text).split())
+            escaped = compact.replace("|", "\\|")
+            self._current_row.append(escaped)
+            self._current_cell = None
+            return
+
+        if self._in_table and lowered == "tr":
+            if self._current_row:
+                self._table_rows.append(self._current_row)
+            self._current_row = None
+            return
+
+        if self._in_table and lowered == "table":
+            self._in_table = False
+            rendered = self._render_table()
+            if rendered:
+                if self._parts and not self._parts[-1].endswith("\n"):
+                    self._parts.append("\n")
+                self._parts.append(rendered)
+                self._parts.append("\n")
+            self._table_rows = []
+            self._current_row = None
+            self._current_cell = None
 
     def handle_data(self, data: str) -> None:
+        if self._ignored_tag_depth > 0:
+            return
+
         text = unescape(data)
         if not text:
             return
+
         if self._current_link is not None:
             self._current_link_text.append(text)
             return
-        self._parts.append(text)
+
+        self._append_text(text)
+
+    def _render_table(self) -> str:
+        if not self._table_rows:
+            return ""
+
+        col_count = max(len(row) for row in self._table_rows)
+        normalized = tuple(
+            tuple([*row, *([""] * (col_count - len(row)))])
+            for row in self._table_rows
+        )
+
+        header = normalized[0]
+        body = normalized[1:]
+        divider = tuple("---" for _ in range(col_count))
+
+        lines = [
+            "| " + " | ".join(header) + " |",
+            "| " + " | ".join(divider) + " |",
+            *["| " + " | ".join(row) + " |" for row in body],
+        ]
+        return "\n".join(lines)
 
     def result(self) -> str:
+        self._flush_link()
         joined = "".join(self._parts)
-        compact_lines = [line.strip() for line in joined.splitlines()]
-        non_empty = [line for line in compact_lines if line]
-        return "\n\n".join(non_empty)
+        stripped_lines = [line.strip() for line in joined.splitlines()]
+
+        compacted: list[str] = []
+        previous_blank = True
+        for line in stripped_lines:
+            if not line:
+                if not previous_blank:
+                    compacted.append("")
+                previous_blank = True
+                continue
+            compacted.append(line)
+            previous_blank = False
+
+        return "\n".join(compacted).strip()
 
 
 def html_to_markdown(html: str) -> str:

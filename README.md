@@ -7,10 +7,12 @@ Local tool to export Outlook emails into Markdown files.
 Implemented:
 - Subject normalization and subject-based grouping
 - Group part split (time gap / participant overlap)
-- Markdown rendering with per-mail attachment metadata
+- Markdown rendering with per-mail attachment metadata and attachment links
+- HTML mail body conversion (including HTML tables -> Markdown tables)
 - Incremental export state store
 - Windows local Outlook client (win32com) for mail traversal
 - On-demand attachment download by message-id or subject-file
+- Export by date folder (`YYYY-MM-DD`) with optional in-export attachment download
 
 ## Requirements
 
@@ -62,9 +64,40 @@ python3 main.py export \
 ```
 
 Date filter behavior:
-- `--since` starts at `00:00:00` UTC on the given day.
-- `--until` ends at `23:59:59` UTC on the given day (full-day inclusive).
+- Default timezone is local machine timezone (`--timezone local`).
+- `--since` starts at `00:00:00` on the given day in selected timezone.
+- `--until` ends at `23:59:59` on the given day in selected timezone (full-day inclusive).
+- Use `--timezone utc` for UTC-based filtering and rendering.
 - Both options are optional and can be used independently.
+
+Output structure:
+- Markdown files are exported under date folders:
+  - `OUTPUT/YYYY-MM-DD/<group>.md`
+
+Export with explicit timezone mode:
+
+```bash
+python3 main.py export \
+  --output ./exports/md \
+  --state ./exports/state/state.json \
+  --index ./exports/state/attachment-index.json \
+  --timezone utc
+```
+
+Export and download attachments at the same time:
+
+```bash
+python3 main.py export \
+  --output ./exports/md \
+  --state ./exports/state/state.json \
+  --index ./exports/state/attachment-index.json \
+  --with-attachments
+```
+
+When `--with-attachments` is enabled:
+- Attachments are placed in the same date folder as markdown:
+  - `OUTPUT/YYYY-MM-DD/<group>.attachments/<message_id>/...`
+- Markdown attachment list uses relative clickable links to downloaded files.
 
 ## Fetch attachments on demand
 

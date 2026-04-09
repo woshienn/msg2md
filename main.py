@@ -19,12 +19,17 @@ class MailSource(Protocol):
     def iter_all_mails(self, folders: Tuple[str, ...] | None = None) -> Iterator[MailLike]: ...
 
 
+class AttachmentSource(Protocol):
+    def save_attachments(self, message_id: str, output_dir: Path) -> Tuple[Path, ...]: ...
+
+
 @dataclass(frozen=True)
 class ExportStats:
     total: int
     exported: int
     skipped: int
     files_written: int
+    attachments_downloaded: int = 0
 
 
 @dataclass(frozen=True)
@@ -52,11 +57,23 @@ def _safe_filename(name: str) -> str:
     return f"{base[:keep]}_{digest}"
 
 
-def _parse_date_to_ts(value: str, *, end_of_day: bool = False) -> int:
+def _tzinfo_for_mode(mode: str):
+    if mode == "utc":
+        return timezone.utc
+    return datetime.now().astimezone().tzinfo or timezone.utc
+
+
+def _parse_date_to_ts(value: str, *, end_of_day: bool = False, timezone_mode: str = "local") -> int:
     parsed = datetime.strptime(value, "%Y-%m-%d")
     if end_of_day:
         parsed = parsed.replace(hour=23, minute=59, second=59)
-    return int(parsed.replace(tzinfo=timezone.utc).timestamp())
+    tz = _tzinfo_for_mode(timezone_mode)
+    return int(parsed.replace(tzinfo=tz).timestamp())
+
+
+def _day_folder_name(ts: int, *, timezone_mode: str) -> str:
+    tz = _tzinfo_for_mode(timezone_mode)
+    return datetime.fromtimestamp(ts, tz=tz).strftime("%Y-%m-%d")
 
 
 def export_all(
@@ -67,6 +84,8 @@ def export_all(
     since_ts: int | None = None,
     until_ts: int | None = None,
     folders: Tuple[str, ...] | None = None,
+    timezone_mode: str = "local",
+    with_attachments: bool = False,
 ) -> ExportStats:
     store = StateStore(state_path)
     index = AttachmentIndex(index_path)
@@ -76,6 +95,7 @@ def export_all(
     total = 0
     exported = 0
     skipped = 0
+    pending_index_rows: list[tuple[str, str, str]] = []
 
     for mail in source.iter_all_mails(folders=folders):
         total += 1
@@ -95,26 +115,55 @@ def export_all(
         key = group_key(mail, group_state)
         existing = grouped.get(key, [])
         grouped[key] = [*existing, mail]
-        store.mark_processed(mail.message_id, key)
-        index.add_message(mail.message_id, key, normalize_subject(mail.subject))
+        pending_index_rows = [*pending_index_rows, (mail.message_id, key, normalize_subject(mail.subject))]
         exported += 1
 
     output_dir.mkdir(parents=True, exist_ok=True)
     files_written = 0
+    attachments_downloaded = 0
+    attachment_source = source if with_attachments and hasattr(source, "save_attachments") else None
 
     for key, mails in grouped.items():
-        subject = normalize_subject(mails[0].subject)
-        payload = GroupedMail(group_key=key, subject=subject, mails=tuple(mails))
-        content = render_group_markdown(payload)
-        file_path = output_dir / f"{_safe_filename(key)}.md"
+        sorted_mails = tuple(sorted(mails, key=lambda m: m.sent_ts))
+        subject = normalize_subject(sorted_mails[0].subject)
+        date_dir = output_dir / _day_folder_name(sorted_mails[0].sent_ts, timezone_mode=timezone_mode)
+        date_dir.mkdir(parents=True, exist_ok=True)
+
+        safe_group = _safe_filename(key)
+        attachment_links: Dict[str, Tuple[str, ...]] = {}
+
+        if with_attachments and attachment_source is not None:
+            attachment_root = date_dir / f"{safe_group}.attachments"
+            for mail in sorted_mails:
+                message_dir = attachment_root / _safe_filename(mail.message_id)
+                saved = attachment_source.save_attachments(mail.message_id, message_dir)
+                attachments_downloaded += len(saved)
+                if saved:
+                    attachment_links[mail.message_id] = tuple(
+                        str(path.relative_to(date_dir)).replace("\\", "/") for path in saved
+                    )
+
+        payload = GroupedMail(group_key=key, subject=subject, mails=sorted_mails)
+        content = render_group_markdown(
+            payload,
+            timezone_mode=timezone_mode,
+            attachment_links_by_message_id=attachment_links,
+        )
+        file_path = date_dir / f"{safe_group}.md"
         file_path.write_text(content, encoding="utf-8")
         files_written += 1
+
+
+    for message_id, key, subject in pending_index_rows:
+        store.mark_processed(message_id, key)
+        index.add_message(message_id, key, subject)
 
     return ExportStats(
         total=total,
         exported=exported,
         skipped=skipped,
         files_written=files_written,
+        attachments_downloaded=attachments_downloaded,
     )
 
 
@@ -143,9 +192,19 @@ def _build_parser() -> argparse.ArgumentParser:
     export_parser.add_argument("--output", required=True, type=Path)
     export_parser.add_argument("--state", required=True, type=Path)
     export_parser.add_argument("--index", required=True, type=Path)
-    export_parser.add_argument("--since", required=False, help="Start date YYYY-MM-DD (UTC 00:00:00 inclusive)")
-    export_parser.add_argument("--until", required=False, help="End date YYYY-MM-DD (UTC 23:59:59 inclusive)")
+    export_parser.add_argument(
+        "--since",
+        required=False,
+        help="Start date YYYY-MM-DD (00:00:00 in selected timezone, inclusive)",
+    )
+    export_parser.add_argument(
+        "--until",
+        required=False,
+        help="End date YYYY-MM-DD (23:59:59 in selected timezone, inclusive)",
+    )
     export_parser.add_argument("--folders", nargs="+", required=False, help="Only export selected Outlook folders (name or path)")
+    export_parser.add_argument("--timezone", choices=("local", "utc"), default="local")
+    export_parser.add_argument("--with-attachments", action="store_true", help="Download attachments during export")
 
     fetch_parser = sub.add_parser("fetch-attachments", help="Download attachments on demand")
     fetch_parser.add_argument("--output", required=True, type=Path)
@@ -162,8 +221,8 @@ def main(argv: Iterable[str] | None = None) -> int:
 
     if args.command == "export":
         try:
-            since_ts = _parse_date_to_ts(args.since) if args.since else None
-            until_ts = _parse_date_to_ts(args.until, end_of_day=True) if args.until else None
+            since_ts = _parse_date_to_ts(args.since, timezone_mode=args.timezone) if args.since else None
+            until_ts = _parse_date_to_ts(args.until, end_of_day=True, timezone_mode=args.timezone) if args.until else None
         except ValueError as exc:
             parser.error(str(exc))
 
@@ -179,11 +238,13 @@ def main(argv: Iterable[str] | None = None) -> int:
                 since_ts=since_ts,
                 until_ts=until_ts,
                 folders=folders,
+                timezone_mode=args.timezone,
+                with_attachments=args.with_attachments,
             )
         except FolderSelectorError as exc:
             parser.error(str(exc))
         print(
-            f"total={stats.total} exported={stats.exported} skipped={stats.skipped} files={stats.files_written}"
+            f"total={stats.total} exported={stats.exported} skipped={stats.skipped} files={stats.files_written} attachments={stats.attachments_downloaded}"
         )
         return 0
 
