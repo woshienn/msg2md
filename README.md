@@ -40,6 +40,17 @@ python3 main.py export \
   --index ./exports/state/attachment-index.json
 ```
 
+Export with date range filter (`YYYY-MM-DD`, inclusive):
+
+```bash
+python3 main.py export \
+  --output ./exports/md \
+  --state ./exports/state/state.json \
+  --index ./exports/state/attachment-index.json \
+  --since 2026-01-01 \
+  --until 2026-01-31
+```
+
 ## Fetch attachments on demand
 
 By message id:
