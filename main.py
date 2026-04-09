@@ -142,8 +142,8 @@ def _build_parser() -> argparse.ArgumentParser:
     export_parser.add_argument("--output", required=True, type=Path)
     export_parser.add_argument("--state", required=True, type=Path)
     export_parser.add_argument("--index", required=True, type=Path)
-    export_parser.add_argument("--since", required=False)
-    export_parser.add_argument("--until", required=False)
+    export_parser.add_argument("--since", required=False, help="Start date YYYY-MM-DD (UTC 00:00:00 inclusive)")
+    export_parser.add_argument("--until", required=False, help="End date YYYY-MM-DD (UTC 23:59:59 inclusive)")
 
     fetch_parser = sub.add_parser("fetch-attachments", help="Download attachments on demand")
     fetch_parser.add_argument("--output", required=True, type=Path)
