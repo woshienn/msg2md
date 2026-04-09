@@ -16,7 +16,7 @@ from subject_grouper import MailLike, group_key, normalize_subject
 
 
 class MailSource(Protocol):
-    def iter_all_mails(self) -> Iterator[MailLike]: ...
+    def iter_all_mails(self, folders: Tuple[str, ...] | None = None) -> Iterator[MailLike]: ...
 
 
 @dataclass(frozen=True)
@@ -31,7 +31,7 @@ class ExportStats:
 class FakeMailSource:
     mails: Tuple[MailLike, ...]
 
-    def iter_all_mails(self) -> Iterator[MailLike]:
+    def iter_all_mails(self, folders: Tuple[str, ...] | None = None) -> Iterator[MailLike]:
         return iter(self.mails)
 
 
@@ -66,6 +66,7 @@ def export_all(
     source: MailSource,
     since_ts: int | None = None,
     until_ts: int | None = None,
+    folders: Tuple[str, ...] | None = None,
 ) -> ExportStats:
     store = StateStore(state_path)
     index = AttachmentIndex(index_path)
@@ -76,7 +77,7 @@ def export_all(
     exported = 0
     skipped = 0
 
-    for mail in source.iter_all_mails():
+    for mail in source.iter_all_mails(folders=folders):
         total += 1
 
         if since_ts is not None and mail.sent_ts < since_ts:
@@ -144,6 +145,7 @@ def _build_parser() -> argparse.ArgumentParser:
     export_parser.add_argument("--index", required=True, type=Path)
     export_parser.add_argument("--since", required=False, help="Start date YYYY-MM-DD (UTC 00:00:00 inclusive)")
     export_parser.add_argument("--until", required=False, help="End date YYYY-MM-DD (UTC 23:59:59 inclusive)")
+    export_parser.add_argument("--folders", nargs="+", required=False, help="Only export selected Outlook folders (name or path)")
 
     fetch_parser = sub.add_parser("fetch-attachments", help="Download attachments on demand")
     fetch_parser.add_argument("--output", required=True, type=Path)
@@ -167,6 +169,7 @@ def main(argv: Iterable[str] | None = None) -> int:
 
         if since_ts is not None and until_ts is not None and since_ts > until_ts:
             parser.error("--since must be less than or equal to --until")
+        folders = tuple(args.folders) if args.folders else None
         stats = export_all(
             output_dir=args.output,
             state_path=args.state,
@@ -174,6 +177,7 @@ def main(argv: Iterable[str] | None = None) -> int:
             source=LocalOutlookClient(),
             since_ts=since_ts,
             until_ts=until_ts,
+            folders=folders,
         )
         print(
             f"total={stats.total} exported={stats.exported} skipped={stats.skipped} files={stats.files_written}"

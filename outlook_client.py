@@ -23,16 +23,17 @@ class LocalOutlookClient:
         self._platform_name = platform_name
         self._outlook_app = outlook_app
 
-    def iter_all_mails(self) -> Iterator[MailLike]:
+    def iter_all_mails(self, folders: Tuple[str, ...] | None = None) -> Iterator[MailLike]:
         current_platform = (self._platform_name or platform.system()).lower()
         if current_platform != "windows":
             raise RuntimeError("LocalOutlookClient requires Windows with Outlook installed")
 
         app = self._outlook_app or self._create_outlook_application()
         namespace = app.GetNamespace("MAPI")
+        selected = self._normalize_folders(folders)
 
         for root_folder in namespace.Folders:
-            yield from self._iter_folder_mails(root_folder)
+            yield from self._iter_folder_mails(root_folder, selected=selected, parent_path="")
 
     def save_attachments(self, message_id: str, output_dir: Path) -> Tuple[Path, ...]:
         current_platform = (self._platform_name or platform.system()).lower()
@@ -70,17 +71,49 @@ class LocalOutlookClient:
 
         return Dispatch("Outlook.Application")
 
-    def _iter_folder_mails(self, folder: Any) -> Iterator[MailLike]:
-        for item in folder.Items:
-            if getattr(item, "Class", None) != MAIL_ITEM_CLASS:
-                continue
+    def _normalize_folders(self, folders: Tuple[str, ...] | None) -> tuple[str, ...] | None:
+        if not folders:
+            return None
+        normalized = tuple(self._normalize_folder_path(folder) for folder in folders if folder.strip())
+        return normalized or None
 
-            mail = self._to_maillike(item)
-            if mail is not None:
-                yield mail
+    def _normalize_folder_path(self, value: str) -> str:
+        parts = [part.strip().lower() for part in value.replace("\\", "/").split("/") if part.strip()]
+        return "/".join(parts)
+
+    def _path_matches(self, current_path: str, selected: tuple[str, ...] | None) -> bool:
+        if selected is None:
+            return True
+
+        wrapped_current = f"/{current_path}/"
+        return any(
+            current_path == target
+            or current_path.endswith(f"/{target}")
+            or f"/{target}/" in wrapped_current
+            for target in selected
+        )
+    def _iter_folder_mails(
+        self,
+        folder: Any,
+        *,
+        selected: tuple[str, ...] | None,
+        parent_path: str,
+    ) -> Iterator[MailLike]:
+        folder_name = str(getattr(folder, "Name", "") or "").strip()
+        segment = self._normalize_folder_path(folder_name) if folder_name else ""
+        current_path = "/".join(part for part in (parent_path, segment) if part)
+
+        if self._path_matches(current_path, selected):
+            for item in folder.Items:
+                if getattr(item, "Class", None) != MAIL_ITEM_CLASS:
+                    continue
+
+                mail = self._to_maillike(item)
+                if mail is not None:
+                    yield mail
 
         for child in folder.Folders:
-            yield from self._iter_folder_mails(child)
+            yield from self._iter_folder_mails(child, selected=selected, parent_path=current_path)
 
     def _to_maillike(self, item: Any) -> MailLike | None:
         message_id = str(getattr(item, "EntryID", "") or "").strip()

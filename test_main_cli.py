@@ -17,13 +17,22 @@ def _ts(day: str, *, end_of_day: bool = False) -> int:
 def test_main_export_command(monkeypatch, capsys, tmp_path: Path):
     called = {}
 
-    def _fake_export_all(output_dir, state_path, index_path, source, since_ts=None, until_ts=None):
+    def _fake_export_all(
+        output_dir,
+        state_path,
+        index_path,
+        source,
+        since_ts=None,
+        until_ts=None,
+        folders=None,
+    ):
         called["output_dir"] = output_dir
         called["state_path"] = state_path
         called["index_path"] = index_path
         called["source"] = source
         called["since_ts"] = since_ts
         called["until_ts"] = until_ts
+        called["folders"] = folders
         return ExportStats(total=3, exported=2, skipped=1, files_written=1)
 
     monkeypatch.setattr("main.export_all", _fake_export_all)
@@ -41,6 +50,9 @@ def test_main_export_command(monkeypatch, capsys, tmp_path: Path):
             "2026-01-01",
             "--until",
             "2026-01-31",
+            "--folders",
+            "Inbox",
+            "Archive/2026",
         ]
     )
 
@@ -52,6 +64,7 @@ def test_main_export_command(monkeypatch, capsys, tmp_path: Path):
     assert called["index_path"] == tmp_path / "attachment-index.json"
     assert called["since_ts"] == _ts("2026-01-01")
     assert called["until_ts"] == _ts("2026-01-31", end_of_day=True)
+    assert called["folders"] == ("Inbox", "Archive/2026")
 
 
 def test_main_export_help_shows_date_boundary_descriptions(capsys):
@@ -64,6 +77,7 @@ def test_main_export_help_shows_date_boundary_descriptions(capsys):
     assert "Start date YYYY-MM-DD (UTC 00:00:00 inclusive)" in out
     assert "--until" in out
     assert "End date YYYY-MM-DD (UTC 23:59:59 inclusive)" in out
+    assert "--folders" in out
 
 
 def test_main_export_rejects_invalid_date(monkeypatch, tmp_path: Path):

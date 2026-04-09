@@ -51,6 +51,16 @@ python3 main.py export \
   --until 2026-01-31
 ```
 
+Export only selected folders:
+
+```bash
+python3 main.py export \
+  --output ./exports/md \
+  --state ./exports/state/state.json \
+  --index ./exports/state/attachment-index.json \
+  --folders Inbox Archive/2026
+```
+
 Date filter behavior:
 - `--since` starts at `00:00:00` UTC on the given day.
 - `--until` ends at `23:59:59` UTC on the given day (full-day inclusive).

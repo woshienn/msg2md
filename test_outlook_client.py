@@ -42,7 +42,8 @@ class _FakeFolders:
 
 
 class _FakeFolder:
-    def __init__(self, items=(), folders=()):
+    def __init__(self, name: str, items=(), folders=()):
+        self.Name = name
         self.Items = _FakeItems(items)
         self.Folders = _FakeFolders(folders)
 
@@ -103,8 +104,8 @@ def test_local_outlook_client_yields_maillike_from_nested_folders():
         to="b@example.com; c@example.com",
         ts=1_700_000_000,
     )
-    nested = _FakeFolder(items=(mail,), folders=())
-    root = _FakeFolder(items=(), folders=(nested,))
+    nested = _FakeFolder(name="Nested", items=(mail,), folders=())
+    root = _FakeFolder(name="Mailbox", items=(), folders=(nested,))
     ns = _FakeNamespace((root,))
     app = _FakeApp(ns)
 
@@ -119,6 +120,37 @@ def test_local_outlook_client_yields_maillike_from_nested_folders():
     assert mails[0].sent_ts == 1_700_000_000
 
 
+def test_local_outlook_client_filters_selected_folders():
+    inbox_mail = _FakeMailItem(
+        entry_id="inbox-1",
+        subject="Inbox Topic",
+        sender="a@example.com",
+        to="b@example.com",
+        ts=1_700_000_000,
+    )
+    archive_mail = _FakeMailItem(
+        entry_id="archive-1",
+        subject="Archive Topic",
+        sender="a@example.com",
+        to="b@example.com",
+        ts=1_700_000_100,
+    )
+
+    inbox = _FakeFolder(name="Inbox", items=(inbox_mail,), folders=())
+    archive_2026 = _FakeFolder(name="2026", items=(archive_mail,), folders=())
+    archive = _FakeFolder(name="Archive", items=(), folders=(archive_2026,))
+    root = _FakeFolder(name="Mailbox", items=(), folders=(inbox, archive))
+
+    ns = _FakeNamespace((root,))
+    app = _FakeApp(ns)
+    client = LocalOutlookClient(platform_name="Windows", outlook_app=app)
+
+    mails = tuple(client.iter_all_mails(folders=("Archive/2026",)))
+
+    assert len(mails) == 1
+    assert mails[0].message_id == "archive-1"
+
+
 def test_local_outlook_client_extracts_text_and_html_body():
     mail = _FakeMailItem(
         entry_id="m1",
@@ -129,8 +161,8 @@ def test_local_outlook_client_extracts_text_and_html_body():
         body="plain body",
         html_body="<p>html body</p>",
     )
-    nested = _FakeFolder(items=(mail,), folders=())
-    root = _FakeFolder(items=(), folders=(nested,))
+    nested = _FakeFolder(name="Nested", items=(mail,), folders=())
+    root = _FakeFolder(name="Mailbox", items=(), folders=(nested,))
     ns = _FakeNamespace((root,))
     app = _FakeApp(ns)
 
