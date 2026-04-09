@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Iterable, Iterator, Protocol, Tuple
 
@@ -51,11 +52,20 @@ def _safe_filename(name: str) -> str:
     return f"{base[:keep]}_{digest}"
 
 
+def _parse_date_to_ts(value: str, *, end_of_day: bool = False) -> int:
+    parsed = datetime.strptime(value, "%Y-%m-%d")
+    if end_of_day:
+        parsed = parsed.replace(hour=23, minute=59, second=59)
+    return int(parsed.replace(tzinfo=timezone.utc).timestamp())
+
+
 def export_all(
     output_dir: Path,
     state_path: Path,
     index_path: Path,
     source: MailSource,
+    since_ts: int | None = None,
+    until_ts: int | None = None,
 ) -> ExportStats:
     store = StateStore(state_path)
     index = AttachmentIndex(index_path)
@@ -68,6 +78,15 @@ def export_all(
 
     for mail in source.iter_all_mails():
         total += 1
+
+        if since_ts is not None and mail.sent_ts < since_ts:
+            skipped += 1
+            continue
+
+        if until_ts is not None and mail.sent_ts > until_ts:
+            skipped += 1
+            continue
+
         if store.is_processed(mail.message_id):
             skipped += 1
             continue
@@ -123,6 +142,8 @@ def _build_parser() -> argparse.ArgumentParser:
     export_parser.add_argument("--output", required=True, type=Path)
     export_parser.add_argument("--state", required=True, type=Path)
     export_parser.add_argument("--index", required=True, type=Path)
+    export_parser.add_argument("--since", required=False)
+    export_parser.add_argument("--until", required=False)
 
     fetch_parser = sub.add_parser("fetch-attachments", help="Download attachments on demand")
     fetch_parser.add_argument("--output", required=True, type=Path)
@@ -138,11 +159,21 @@ def main(argv: Iterable[str] | None = None) -> int:
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     if args.command == "export":
+        try:
+            since_ts = _parse_date_to_ts(args.since) if args.since else None
+            until_ts = _parse_date_to_ts(args.until, end_of_day=True) if args.until else None
+        except ValueError as exc:
+            parser.error(str(exc))
+
+        if since_ts is not None and until_ts is not None and since_ts > until_ts:
+            parser.error("--since must be less than or equal to --until")
         stats = export_all(
             output_dir=args.output,
             state_path=args.state,
             index_path=args.index,
             source=LocalOutlookClient(),
+            since_ts=since_ts,
+            until_ts=until_ts,
         )
         print(
             f"total={stats.total} exported={stats.exported} skipped={stats.skipped} files={stats.files_written}"

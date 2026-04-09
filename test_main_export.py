@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from pathlib import Path
 
 from attachment_indexer import AttachmentIndex
@@ -13,6 +14,11 @@ def _mail(mid: str, subject: str, sender: str, recipients: tuple[str, ...], ts: 
         recipients=recipients,
         sent_ts=ts,
     )
+
+
+def _ts(day: str) -> int:
+    value = datetime.strptime(day, "%Y-%m-%d")
+    return int(value.replace(tzinfo=timezone.utc).timestamp())
 
 
 def test_export_all_writes_grouped_markdown_and_state(tmp_path: Path):
@@ -93,6 +99,35 @@ def test_export_all_writes_attachment_index(tmp_path: Path):
     assert index.message_ids_for_group("topic__part1") == ("1",)
 
 
+def test_export_all_filters_with_since_and_until(tmp_path: Path):
+    output_dir = tmp_path / "out"
+    state_path = tmp_path / "state" / "state.json"
+    index_path = tmp_path / "state" / "attachment-index.json"
+    source = FakeMailSource(
+        mails=(
+            _mail("1", "Topic", "a@example.com", ("b@example.com",), _ts("2026-01-01")),
+            _mail("2", "Topic", "a@example.com", ("b@example.com",), _ts("2026-01-10")),
+            _mail("3", "Topic", "a@example.com", ("b@example.com",), _ts("2026-01-15")),
+            _mail("4", "Topic", "a@example.com", ("b@example.com",), _ts("2026-01-20")),
+            _mail("5", "Topic", "a@example.com", ("b@example.com",), _ts("2026-01-20") + 12 * 3600),
+            _mail("6", "Topic", "a@example.com", ("b@example.com",), _ts("2026-02-01")),
+        )
+    )
+
+    stats = export_all(
+        output_dir=output_dir,
+        state_path=state_path,
+        index_path=index_path,
+        source=source,
+        since_ts=_ts("2026-01-10"),
+        until_ts=_ts("2026-01-20",) + 23 * 3600 + 59 * 60 + 59,
+    )
+
+    assert stats.total == 6
+    assert stats.exported == 4
+    assert stats.skipped == 2
+
+
 def test_safe_filename_replaces_invalid_characters():
     raw = 'topic<>:"/\\|?*\n\r\tname'
     result = _safe_filename(raw)
@@ -110,4 +145,3 @@ def test_safe_filename_truncates_long_name_with_hash_suffix():
     assert len(result) <= 120
     assert result != long_name
     assert "_" in result
-
