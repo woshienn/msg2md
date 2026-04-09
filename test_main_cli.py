@@ -1,6 +1,8 @@
 from datetime import datetime, timezone
 from pathlib import Path
 
+import pytest
+
 from attachment_fetcher import FetchStats
 from main import ExportStats, main
 
@@ -52,10 +54,22 @@ def test_main_export_command(monkeypatch, capsys, tmp_path: Path):
     assert called["until_ts"] == _ts("2026-01-31", end_of_day=True)
 
 
+def test_main_export_help_shows_date_boundary_descriptions(capsys):
+    with pytest.raises(SystemExit) as exc:
+        main(["export", "--help"])
+    assert exc.value.code == 0
+
+    out = capsys.readouterr().out
+    assert "--since" in out
+    assert "Start date YYYY-MM-DD (UTC 00:00:00 inclusive)" in out
+    assert "--until" in out
+    assert "End date YYYY-MM-DD (UTC 23:59:59 inclusive)" in out
+
+
 def test_main_export_rejects_invalid_date(monkeypatch, tmp_path: Path):
     monkeypatch.setattr("main.export_all", lambda *args, **kwargs: None)
 
-    try:
+    with pytest.raises(SystemExit) as exc:
         main(
             [
                 "export",
@@ -69,15 +83,14 @@ def test_main_export_rejects_invalid_date(monkeypatch, tmp_path: Path):
                 "2026/01/01",
             ]
         )
-        assert False
-    except SystemExit as exc:
-        assert exc.code == 2
+
+    assert exc.value.code == 2
 
 
 def test_main_export_rejects_inverted_range(monkeypatch, tmp_path: Path):
     monkeypatch.setattr("main.export_all", lambda *args, **kwargs: None)
 
-    try:
+    with pytest.raises(SystemExit) as exc:
         main(
             [
                 "export",
@@ -93,9 +106,8 @@ def test_main_export_rejects_inverted_range(monkeypatch, tmp_path: Path):
                 "2026-01-01",
             ]
         )
-        assert False
-    except SystemExit as exc:
-        assert exc.code == 2
+
+    assert exc.value.code == 2
 
 
 def test_main_fetch_attachments_command(monkeypatch, capsys, tmp_path: Path):
