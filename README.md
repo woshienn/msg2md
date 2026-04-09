@@ -51,6 +51,11 @@ python3 main.py export \
   --until 2026-01-31
 ```
 
+Date filter behavior:
+- `--since` starts at `00:00:00` UTC on the given day.
+- `--until` ends at `23:59:59` UTC on the given day (full-day inclusive).
+- Both options are optional and can be used independently.
+
 ## Fetch attachments on demand
 
 By message id:
