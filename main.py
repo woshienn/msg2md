@@ -41,6 +41,7 @@ class FakeMailSource:
 
 
 MAX_FILENAME_LEN = 120
+ATTACHMENT_DIR_NAME = "_attachments"
 
 
 def _safe_filename(name: str) -> str:
@@ -74,6 +75,11 @@ def _parse_date_to_ts(value: str, *, end_of_day: bool = False, timezone_mode: st
 def _day_folder_name(ts: int, *, timezone_mode: str) -> str:
     tz = _tzinfo_for_mode(timezone_mode)
     return datetime.fromtimestamp(ts, tz=tz).strftime("%Y-%m-%d")
+
+
+def _attachment_message_dir_name(message_id: str) -> str:
+    digest = hashlib.sha1(message_id.encode("utf-8")).hexdigest()[:16]
+    return f"m_{digest}"
 
 
 def export_all(
@@ -128,19 +134,21 @@ def export_all(
         subject = normalize_subject(sorted_mails[0].subject)
         date_dir = output_dir / _day_folder_name(sorted_mails[0].sent_ts, timezone_mode=timezone_mode)
         date_dir.mkdir(parents=True, exist_ok=True)
+        resolved_date_dir = date_dir.resolve()
 
         safe_group = _safe_filename(key)
         attachment_links: Dict[str, Tuple[str, ...]] = {}
 
         if with_attachments and attachment_source is not None:
-            attachment_root = date_dir / f"{safe_group}.attachments"
+            attachment_root = date_dir / ATTACHMENT_DIR_NAME / safe_group
             for mail in sorted_mails:
-                message_dir = attachment_root / _safe_filename(mail.message_id)
+                message_dir = (attachment_root / _attachment_message_dir_name(mail.message_id)).resolve()
                 saved = attachment_source.save_attachments(mail.message_id, message_dir)
                 attachments_downloaded += len(saved)
                 if saved:
                     attachment_links[mail.message_id] = tuple(
-                        str(path.relative_to(date_dir)).replace("\\", "/") for path in saved
+                        str((path if path.is_absolute() else message_dir / path).resolve().relative_to(resolved_date_dir)).replace("\\", "/")
+                        for path in saved
                     )
 
         payload = GroupedMail(group_key=key, subject=subject, mails=sorted_mails)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import platform
 from dataclasses import dataclass
 from datetime import datetime
@@ -69,7 +70,8 @@ class LocalOutlookClient:
         if attachments is None:
             return ()
 
-        output_dir.mkdir(parents=True, exist_ok=True)
+        resolved_output_dir = output_dir.resolve()
+        resolved_output_dir.mkdir(parents=True, exist_ok=True)
         saved: list[Path] = []
         used_names: set[str] = set()
 
@@ -79,7 +81,7 @@ class LocalOutlookClient:
             filename = str(getattr(attachment, "FileName", "attachment.bin") or "attachment.bin").strip() or "attachment.bin"
             sanitized = self._safe_filename(filename)
             unique_name = self._unique_name(sanitized, used_names)
-            target = output_dir / unique_name
+            target = resolved_output_dir / unique_name
             attachment.SaveAsFile(str(target))
             saved.append(target)
 
@@ -259,7 +261,17 @@ class LocalOutlookClient:
     def _safe_filename(self, value: str) -> str:
         invalid = '<>:"/\\|?*\n\r\t'
         cleaned = "".join("_" if ch in invalid else ch for ch in value).strip()
-        return cleaned or "attachment.bin"
+        compact = " ".join(cleaned.split()) or "attachment.bin"
+
+        if len(compact) <= 120:
+            return compact
+
+        original = Path(compact)
+        suffix = original.suffix[:20]
+        stem = original.stem or "attachment"
+        digest = hashlib.sha1(compact.encode("utf-8")).hexdigest()[:10]
+        keep = max(1, 120 - len(suffix) - 11)
+        return f"{stem[:keep]}_{digest}{suffix}"
 
     def _unique_name(self, filename: str, used_names: set[str]) -> str:
         if filename not in used_names:

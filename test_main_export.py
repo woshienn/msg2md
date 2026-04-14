@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from attachment_indexer import AttachmentIndex
-from main import FakeMailSource, _safe_filename, export_all
+from main import ATTACHMENT_DIR_NAME, FakeMailSource, _attachment_message_dir_name, _safe_filename, export_all
 from subject_grouper import AttachmentMeta, MailLike
 
 
@@ -232,8 +232,99 @@ def test_export_all_with_attachments_writes_links_and_counts(tmp_path: Path):
 
     md_file = output_dir / _day(1_700_000_000) / "topic__part1.md"
     content = md_file.read_text(encoding="utf-8")
-    assert "[a.pdf](topic__part1.attachments/1/a.pdf) (100 bytes)" in content
-    assert "[b.png](topic__part1.attachments/2/b.png) (200 bytes)" in content
+    assert f"[a.pdf]({ATTACHMENT_DIR_NAME}/topic__part1/{_attachment_message_dir_name('1')}/a.pdf) (100 bytes)" in content
+    assert f"[b.png]({ATTACHMENT_DIR_NAME}/topic__part1/{_attachment_message_dir_name('2')}/b.png) (200 bytes)" in content
+
+
+def test_export_all_with_attachments_accepts_absolute_saved_paths_with_relative_output_dir(tmp_path: Path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    relative_output = Path("exports/md")
+    state_path = tmp_path / "state" / "state.json"
+    index_path = tmp_path / "state" / "attachment-index.json"
+
+    class _AbsolutePathAttachmentSource:
+        def iter_all_mails(self, folders=None):
+            return iter(
+                (
+                    _mail(
+                        "1",
+                        "Topic",
+                        "a@example.com",
+                        ("b@example.com",),
+                        1_700_000_000,
+                        attachments=(AttachmentMeta(filename="a.pdf", size_bytes=100),),
+                    ),
+                )
+            )
+
+        def save_attachments(self, message_id: str, output_dir: Path) -> tuple[Path, ...]:
+            output_dir.mkdir(parents=True, exist_ok=True)
+            saved = (output_dir / "a.pdf").resolve()
+            saved.write_text("x", encoding="utf-8")
+            return (saved,)
+
+    source = _AbsolutePathAttachmentSource()
+
+    stats = export_all(
+        output_dir=relative_output,
+        state_path=state_path,
+        index_path=index_path,
+        source=source,
+        timezone_mode="utc",
+        with_attachments=True,
+    )
+
+    assert stats.exported == 1
+    md_file = relative_output / _day(1_700_000_000) / "topic__part1.md"
+    content = md_file.read_text(encoding="utf-8")
+    assert f"[a.pdf]({ATTACHMENT_DIR_NAME}/topic__part1/{_attachment_message_dir_name('1')}/a.pdf) (100 bytes)" in content
+
+
+
+
+
+
+def test_export_all_with_attachments_uses_short_attachment_directories(tmp_path: Path):
+    output_dir = tmp_path / "out"
+    state_path = tmp_path / "state" / "state.json"
+    index_path = tmp_path / "state" / "attachment-index.json"
+    long_message_id = "A" * 180
+
+    source = _FakeAttachmentMailSource(
+        mails=(
+            _mail(
+                long_message_id,
+                "Very Long Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                attachments=(AttachmentMeta(filename="report.pdf", size_bytes=100),),
+            ),
+        ),
+        attachments_by_message_id={
+            long_message_id: ("report.pdf",),
+        },
+    )
+
+    export_all(
+        output_dir=output_dir,
+        state_path=state_path,
+        index_path=index_path,
+        source=source,
+        timezone_mode="utc",
+        with_attachments=True,
+    )
+
+    saved_message_id, saved_dir = source.saved_calls[0]
+    assert saved_message_id == long_message_id
+    assert saved_dir.parent.name == "very long topic__part1"
+    assert saved_dir.parent.parent.name == ATTACHMENT_DIR_NAME
+    assert saved_dir.name == _attachment_message_dir_name(long_message_id)
+    assert len(saved_dir.name) < 20
+
+    md_file = output_dir / _day(1_700_000_000) / "very long topic__part1.md"
+    content = md_file.read_text(encoding="utf-8")
+    assert f"[report.pdf]({ATTACHMENT_DIR_NAME}/very long topic__part1/{_attachment_message_dir_name(long_message_id)}/report.pdf)" in content
 
 
 
@@ -258,6 +349,9 @@ def test_export_all_does_not_mark_state_when_write_fails(tmp_path: Path):
 
         def mkdir(self, *args, **kwargs):
             return None
+
+        def resolve(self):
+            return self
 
     class _BrokenOutputDir:
         def __truediv__(self, _name):

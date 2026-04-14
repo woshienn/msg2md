@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from outlook_client import FolderSelectorError, LocalOutlookClient
@@ -399,18 +401,41 @@ def test_local_outlook_client_handles_attachments_property_error():
     assert mails[0].attachments == ()
 
 
-def test_local_outlook_client_save_attachments_uses_unique_names(tmp_path):
-    a1 = _FakeAttachment("report.pdf")
-    a2 = _FakeAttachment("report.pdf")
-    a3 = _FakeAttachment("report.pdf")
-    item = _FakeItemWithAttachments((a1, a2, a3))
+
+
+
+
+
+
+
+
+def test_local_outlook_client_save_attachments_deduplicates_names_and_returns_absolute_paths(tmp_path: Path):
+    attachments = (
+        _FakeAttachment("report.pdf"),
+        _FakeAttachment("report.pdf"),
+        _FakeAttachment("report.pdf"),
+    )
+    item = _FakeItemWithAttachments(attachments)
     ns = _FakeNamespace((), items_by_id={"m1": item})
     app = _FakeApp(ns)
 
     client = LocalOutlookClient(platform_name="Windows", outlook_app=app)
-    saved = client.save_attachments("m1", tmp_path)
+    saved = client.save_attachments("m1", tmp_path / "downloads")
 
-    assert len(saved) == 3
-    assert saved[0].name == "report.pdf"
-    assert saved[1].name == "report_1.pdf"
-    assert saved[2].name == "report_2.pdf"
+    assert tuple(path.name for path in saved) == ("report.pdf", "report_1.pdf", "report_2.pdf")
+    assert all(path.is_absolute() for path in saved)
+    assert all(path.parent == (tmp_path / "downloads").resolve() for path in saved)
+    assert tuple(Path(att.saved_to or "").name for att in attachments) == (
+        "report.pdf",
+        "report_1.pdf",
+        "report_2.pdf",
+    )
+
+
+def test_local_outlook_client_safe_filename_shortens_long_attachment_name():
+    client = LocalOutlookClient(platform_name="Windows")
+
+    filename = client._safe_filename("a" * 300 + ".pdf")
+
+    assert filename.endswith(".pdf")
+    assert len(filename) <= 120
