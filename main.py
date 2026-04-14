@@ -102,6 +102,7 @@ def export_all(
     exported = 0
     skipped = 0
     pending_index_rows: list[tuple[str, str, str]] = []
+    seen_message_ids: set[str] = set()
 
     for mail in source.iter_all_mails(folders=folders):
         total += 1
@@ -117,6 +118,12 @@ def export_all(
         if store.is_processed(mail.message_id):
             skipped += 1
             continue
+
+        if mail.message_id in seen_message_ids:
+            skipped += 1
+            continue
+
+        seen_message_ids.add(mail.message_id)
 
         key = group_key(mail, group_state)
         existing = grouped.get(key, [])

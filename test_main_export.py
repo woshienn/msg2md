@@ -80,7 +80,38 @@ def test_export_all_writes_grouped_markdown_and_state(tmp_path: Path):
     assert "- Message-ID: 2" in content
 
 
-def test_export_all_is_idempotent_for_same_messages(tmp_path: Path):
+def test_export_all_skips_duplicate_message_ids_in_single_run(tmp_path: Path):
+    output_dir = tmp_path / "out"
+    state_path = tmp_path / "state" / "state.json"
+    index_path = tmp_path / "state" / "attachment-index.json"
+    source = FakeMailSource(
+        mails=(
+            _mail("1", "Topic", "a@example.com", ("b@example.com",), 1_700_000_000),
+            _mail("1", "RE: Topic", "a@example.com", ("b@example.com",), 1_700_000_100),
+            _mail("2", "RE: Topic", "b@example.com", ("a@example.com",), 1_700_000_200),
+        )
+    )
+
+    stats = export_all(
+        output_dir=output_dir,
+        state_path=state_path,
+        index_path=index_path,
+        source=source,
+        timezone_mode="utc",
+    )
+
+    assert stats.total == 3
+    assert stats.exported == 2
+    assert stats.skipped == 1
+    assert stats.files_written == 1
+
+    md_file = output_dir / _day(1_700_000_000) / "topic__part1.md"
+    content = md_file.read_text(encoding="utf-8")
+    assert content.count("- Message-ID: 1") == 1
+    assert content.count("- Message-ID: 2") == 1
+
+
+def test_export_all_skips_already_processed_messages(tmp_path: Path):
     output_dir = tmp_path / "out"
     state_path = tmp_path / "state" / "state.json"
     index_path = tmp_path / "state" / "attachment-index.json"
