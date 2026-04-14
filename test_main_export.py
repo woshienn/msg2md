@@ -315,6 +315,43 @@ def test_export_all_with_attachments_accepts_absolute_saved_paths_with_relative_
 
 
 
+def test_export_all_with_attachments_uses_saved_names_when_metadata_missing(tmp_path: Path):
+    output_dir = tmp_path / "out"
+    state_path = tmp_path / "state" / "state.json"
+    index_path = tmp_path / "state" / "attachment-index.json"
+
+    source = _FakeAttachmentMailSource(
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                attachments=(),
+            ),
+        ),
+        attachments_by_message_id={
+            "1": ("downloaded.pdf",),
+        },
+    )
+
+    stats = export_all(
+        output_dir=output_dir,
+        state_path=state_path,
+        index_path=index_path,
+        source=source,
+        timezone_mode="utc",
+        with_attachments=True,
+    )
+
+    assert stats.attachments_downloaded == 1
+    md_file = output_dir / _day(1_700_000_000) / "topic__part1.md"
+    content = md_file.read_text(encoding="utf-8")
+    assert f"[downloaded.pdf]({ATTACHMENT_DIR_NAME}/topic__part1/{_attachment_message_dir_name('1')}/downloaded.pdf)" in content
+
+
+
 def test_export_all_with_attachments_uses_short_attachment_directories(tmp_path: Path):
     output_dir = tmp_path / "out"
     state_path = tmp_path / "state" / "state.json"

@@ -71,11 +71,14 @@ class LocalOutlookClient:
             return ()
 
         resolved_output_dir = output_dir.resolve()
-        resolved_output_dir.mkdir(parents=True, exist_ok=True)
         saved: list[Path] = []
         used_names: set[str] = set()
 
         count = int(getattr(attachments, "Count", 0))
+        if count <= 0:
+            return ()
+
+        resolved_output_dir.mkdir(parents=True, exist_ok=True)
         for index in range(1, count + 1):
             attachment = attachments.Item(index)
             filename = str(getattr(attachment, "FileName", "attachment.bin") or "attachment.bin").strip() or "attachment.bin"

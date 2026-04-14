@@ -409,6 +409,19 @@ def test_local_outlook_client_handles_attachments_property_error():
 
 
 
+def test_local_outlook_client_save_attachments_skips_empty_collection_without_creating_directory(tmp_path: Path):
+    item = _FakeItemWithAttachments(())
+    ns = _FakeNamespace((), items_by_id={"m1": item})
+    app = _FakeApp(ns)
+
+    client = LocalOutlookClient(platform_name="Windows", outlook_app=app)
+    target_dir = tmp_path / "downloads"
+    saved = client.save_attachments("m1", target_dir)
+
+    assert saved == ()
+    assert not target_dir.exists()
+
+
 def test_local_outlook_client_save_attachments_deduplicates_names_and_returns_absolute_paths(tmp_path: Path):
     attachments = (
         _FakeAttachment("report.pdf"),
