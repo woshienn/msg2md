@@ -43,7 +43,7 @@ def test_render_group_markdown_contains_header_and_count():
     assert "- Mail count: 2" in content
 
 
-def test_render_group_markdown_orders_by_time_ascending():
+def test_render_group_markdown_orders_by_time_descending():
     newer = _mail("2", "Topic", "b@example.com", ("a@example.com",), 1_700_000_100)
     older = _mail("1", "Topic", "a@example.com", ("b@example.com",), 1_700_000_000)
 
@@ -56,11 +56,11 @@ def test_render_group_markdown_orders_by_time_ascending():
     content = render_group_markdown(group)
 
     first_pos = content.find("## Mail 1")
-    older_id_pos = content.find("- Message-ID: 1")
     newer_id_pos = content.find("- Message-ID: 2")
+    older_id_pos = content.find("- Message-ID: 1")
 
     assert first_pos != -1
-    assert older_id_pos < newer_id_pos
+    assert newer_id_pos < older_id_pos
 
 
 def test_render_group_markdown_includes_mail_fields_utc():

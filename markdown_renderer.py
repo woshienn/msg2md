@@ -310,7 +310,7 @@ def render_group_markdown(
     timezone_mode: str = "local",
     attachment_links_by_message_id: Mapping[str, tuple[str, ...]] | None = None,
 ) -> str:
-    ordered = tuple(sorted(group.mails, key=lambda m: m.sent_ts))
+    ordered = tuple(sorted(group.mails, key=lambda m: m.sent_ts, reverse=True))
     links_by_message_id = attachment_links_by_message_id or {}
     seen_bodies: set[str] = set()
     lines: list[str] = [
