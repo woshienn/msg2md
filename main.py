@@ -139,9 +139,7 @@ def export_all(
     for key, mails in grouped.items():
         sorted_mails = tuple(sorted(mails, key=lambda m: m.sent_ts))
         subject = normalize_subject(sorted_mails[0].subject)
-        latest_ts = sorted_mails[-1].sent_ts
-        date_prefix = _day_folder_name(latest_ts, timezone_mode=timezone_mode)
-        subject_dir = output_dir / f"{date_prefix}_{_safe_filename(key)}"
+        subject_dir = output_dir / _safe_filename(key)
         subject_dir.mkdir(parents=True, exist_ok=True)
         resolved_subject_dir = subject_dir.resolve()
 

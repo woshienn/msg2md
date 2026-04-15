@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
-from typing import Dict, FrozenSet, Tuple
+from typing import Dict, Tuple
 
-REPLY_FORWARD_PREFIXES = ("re:", "fw:", "fwd:")
 NO_SUBJECT = "(no subject)"
-SECONDS_30_DAYS = 30 * 24 * 3600
+
+_EXTERNAL_PREFIX_RE = re.compile(r"^\s*\[external\]\s*", re.IGNORECASE)
+_REPLY_FORWARD_PREFIX_RE = re.compile(r"^\s*(re|fw|fwd|回复|转发)\s*[:：]\s*", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -32,52 +34,21 @@ def normalize_subject(subject: str) -> str:
 
     while changed and candidate:
         changed = False
-        for prefix in REPLY_FORWARD_PREFIXES:
-            if candidate.startswith(prefix):
-                candidate = candidate[len(prefix) :].strip()
-                changed = True
+
+        external_trimmed = _EXTERNAL_PREFIX_RE.sub("", candidate)
+        if external_trimmed != candidate:
+            candidate = external_trimmed.strip()
+            changed = True
+
+        reply_trimmed = _REPLY_FORWARD_PREFIX_RE.sub("", candidate)
+        if reply_trimmed != candidate:
+            candidate = reply_trimmed.strip()
+            changed = True
 
     return candidate if candidate else NO_SUBJECT
 
 
-def _participants(mail: MailLike) -> FrozenSet[str]:
-    values = (mail.sender, *mail.recipients)
-    normalized = tuple(v.strip().lower() for v in values if v and v.strip())
-    return frozenset(normalized)
-
-
-def _overlap_ratio(a: FrozenSet[str], b: FrozenSet[str]) -> float:
-    if not a or not b:
-        return 0.0
-    intersection = len(a.intersection(b))
-    return intersection / min(len(a), len(b))
-
-
 def group_key(mail: MailLike, state: Dict[str, Dict[str, object]]) -> str:
-    base = normalize_subject(mail.subject)
-    participants = _participants(mail)
+    del state
+    return normalize_subject(mail.subject)
 
-    entry = state.get(base)
-    if entry is None:
-        state[base] = {
-            "part": 1,
-            "last_ts": mail.sent_ts,
-            "participants": participants,
-        }
-        return f"{base}__part1"
-
-    part = int(entry["part"])
-    last_ts = int(entry["last_ts"])
-    last_participants = entry["participants"]
-    time_gap = abs(mail.sent_ts - last_ts)
-    overlap = _overlap_ratio(participants, last_participants)
-
-    should_split = time_gap > SECONDS_30_DAYS or overlap < 0.5
-    next_part = part + 1 if should_split else part
-
-    state[base] = {
-        "part": next_part,
-        "last_ts": mail.sent_ts,
-        "participants": participants,
-    }
-    return f"{base}__part{next_part}"

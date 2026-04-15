@@ -1,3 +1,4 @@
+import pytest
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -33,10 +34,6 @@ def _ts(day: str) -> int:
     return int(value.replace(tzinfo=timezone.utc).timestamp())
 
 
-def _day(ts: int) -> str:
-    return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d")
-
-
 class _FakeAttachmentMailSource:
     def __init__(self, mails: tuple[MailLike, ...], attachments_by_message_id: dict[str, tuple[str, ...]]):
         self._mails = mails
@@ -52,7 +49,7 @@ class _FakeAttachmentMailSource:
         return tuple(output_dir / name for name in names)
 
 
-def test_export_all_writes_grouped_markdown_and_state(tmp_path: Path):
+def test_export_all_writes_grouped_markdown(tmp_path: Path):
     output_dir = tmp_path / "out"
     state_path = tmp_path / "state" / "state.json"
     index_path = tmp_path / "state" / "attachment-index.json"
@@ -76,13 +73,42 @@ def test_export_all_writes_grouped_markdown_and_state(tmp_path: Path):
     assert stats.skipped == 0
     assert stats.files_written == 1
 
-    subject_dir = output_dir / f"{_day(1_700_000_100)}_design review__part1"
+    subject_dir = output_dir / "design review"
     md_file = subject_dir / "thread.md"
     assert md_file.exists()
     content = md_file.read_text(encoding="utf-8")
     assert "- Mail count: 2" in content
     assert "- Message-ID: 1" in content
     assert "- Message-ID: 2" in content
+
+
+def test_export_all_merges_re_fw_and_external_into_one_subject_folder(tmp_path: Path):
+    output_dir = tmp_path / "out"
+    state_path = tmp_path / "state" / "state.json"
+    index_path = tmp_path / "state" / "attachment-index.json"
+    source = FakeMailSource(
+        mails=(
+            _mail("1", "Project Update", "a@example.com", ("b@example.com",), 1_700_000_000),
+            _mail("2", "RE: Project Update", "b@example.com", ("a@example.com",), 1_700_000_100),
+            _mail("3", "[EXTERNAL] FW: Project Update", "c@example.com", ("d@example.com",), 1_700_000_200),
+        )
+    )
+
+    stats = export_all(
+        output_dir=output_dir,
+        state_path=state_path,
+        index_path=index_path,
+        source=source,
+        timezone_mode="utc",
+    )
+
+    assert stats.files_written == 1
+    subject_dir = output_dir / "project update"
+    md_file = subject_dir / "thread.md"
+    assert md_file.exists()
+    content = md_file.read_text(encoding="utf-8")
+    assert content.count("- Message-ID:") == 3
+    assert list(output_dir.glob("*__part*")) == []
 
 
 def test_export_all_strips_reply_history_to_avoid_repeated_thread_body(tmp_path: Path):
@@ -126,7 +152,7 @@ def test_export_all_strips_reply_history_to_avoid_repeated_thread_body(tmp_path:
     )
 
     assert stats.exported == 2
-    subject_dir = output_dir / f"{_day(1_700_000_100)}_topic__part1"
+    subject_dir = output_dir / "topic"
     md_file = subject_dir / "thread.md"
     content = md_file.read_text(encoding="utf-8")
     assert "Follow-up update" in content
@@ -177,7 +203,7 @@ def test_export_all_strips_unquoted_reply_header_block_to_avoid_duplicate_thread
     )
 
     assert stats.exported == 2
-    subject_dir = output_dir / f"{_day(1_700_000_100)}_topic__part1"
+    subject_dir = output_dir / "topic"
     md_file = subject_dir / "thread.md"
     content = md_file.read_text(encoding="utf-8")
     assert "Follow-up update" in content
@@ -211,7 +237,7 @@ def test_export_all_skips_duplicate_message_ids_in_single_run(tmp_path: Path):
     assert stats.skipped == 1
     assert stats.files_written == 1
 
-    subject_dir = output_dir / f"{_day(1_700_000_200)}_topic__part1"
+    subject_dir = output_dir / "topic"
     md_file = subject_dir / "thread.md"
     content = md_file.read_text(encoding="utf-8")
     assert content.count("- Message-ID: 1") == 1
@@ -248,7 +274,43 @@ def test_export_all_skips_already_processed_messages(tmp_path: Path):
     assert second.files_written == 0
 
 
-def test_export_all_splits_parts_for_large_time_gap(tmp_path: Path):
+def test_export_all_appends_new_message_to_existing_subject_file_on_next_run(tmp_path: Path):
+    output_dir = tmp_path / "out"
+    state_path = tmp_path / "state" / "state.json"
+    index_path = tmp_path / "state" / "attachment-index.json"
+
+    first_run = FakeMailSource(
+        mails=(
+            _mail("1", "Topic", "a@example.com", ("b@example.com",), 1_700_000_000),
+        )
+    )
+    second_run = FakeMailSource(
+        mails=(
+            _mail("2", "RE: Topic", "b@example.com", ("a@example.com",), 1_700_000_200),
+        )
+    )
+
+    export_all(
+        output_dir=output_dir,
+        state_path=state_path,
+        index_path=index_path,
+        source=first_run,
+        timezone_mode="utc",
+    )
+    export_all(
+        output_dir=output_dir,
+        state_path=state_path,
+        index_path=index_path,
+        source=second_run,
+        timezone_mode="utc",
+    )
+
+    subject_dir = output_dir / "topic"
+    md_file = subject_dir / "thread.md"
+    content = md_file.read_text(encoding="utf-8")
+    assert "- Message-ID: 2" in content
+    assert "- Message-ID: 1" not in content
+def test_export_all_keeps_single_subject_file_for_large_time_gap(tmp_path: Path):
     output_dir = tmp_path / "out"
     state_path = tmp_path / "state" / "state.json"
     index_path = tmp_path / "state" / "attachment-index.json"
@@ -257,7 +319,7 @@ def test_export_all_splits_parts_for_large_time_gap(tmp_path: Path):
     source = FakeMailSource(
         mails=(
             _mail("1", "status sync", "a@example.com", ("b@example.com",), first_ts),
-            _mail("2", "RE: status sync", "a@example.com", ("b@example.com",), second_ts),
+            _mail("2", "RE: status sync", "x@example.com", ("y@example.com",), second_ts),
         )
     )
 
@@ -269,9 +331,32 @@ def test_export_all_splits_parts_for_large_time_gap(tmp_path: Path):
         timezone_mode="utc",
     )
 
-    assert stats.files_written == 2
-    assert (output_dir / f"{_day(first_ts)}_status sync__part1" / "thread.md").exists()
-    assert (output_dir / f"{_day(second_ts)}_status sync__part2" / "thread.md").exists()
+    assert stats.files_written == 1
+    assert (output_dir / "status sync" / "thread.md").exists()
+
+
+def test_export_all_never_creates_part_suffixed_subject_dirs(tmp_path: Path):
+    output_dir = tmp_path / "out"
+    state_path = tmp_path / "state" / "state.json"
+    index_path = tmp_path / "state" / "attachment-index.json"
+    source = FakeMailSource(
+        mails=(
+            _mail("1", "Topic", "a@example.com", ("b@example.com",), 1_700_000_000),
+            _mail("2", "RE: Topic", "x@example.com", ("y@example.com",), 1_700_000_200),
+            _mail("3", "[EXTERNAL] FW: Topic", "m@example.com", ("n@example.com",), 1_700_000_400),
+        )
+    )
+
+    export_all(
+        output_dir=output_dir,
+        state_path=state_path,
+        index_path=index_path,
+        source=source,
+        timezone_mode="utc",
+    )
+
+    assert (output_dir / "topic" / "thread.md").exists()
+    assert list(output_dir.glob("*__part*")) == []
 
 
 def test_export_all_writes_attachment_index(tmp_path: Path):
@@ -293,7 +378,9 @@ def test_export_all_writes_attachment_index(tmp_path: Path):
     )
 
     index = AttachmentIndex(index_path)
-    assert index.message_ids_for_group("topic__part1") == ("1",)
+    assert index.message_ids_for_group("topic") == ("1",)
+
+
 
 
 def test_export_all_filters_with_since_and_until(tmp_path: Path):
@@ -368,7 +455,7 @@ def test_export_all_with_attachments_writes_links_and_counts(tmp_path: Path):
     assert stats.attachments_downloaded == 2
     assert len(source.saved_calls) == 2
 
-    subject_dir = output_dir / f"{_day(1_700_000_100)}_topic__part1"
+    subject_dir = output_dir / "topic"
     md_file = subject_dir / "thread.md"
     content = md_file.read_text(encoding="utf-8")
     assert f"[a.pdf]({ATTACHMENT_DIR_NAME}/{_attachment_message_dir_name('1')}/a.pdf) (100 bytes)" in content
@@ -414,7 +501,7 @@ def test_export_all_with_attachments_accepts_absolute_saved_paths_with_relative_
     )
 
     assert stats.exported == 1
-    subject_dir = relative_output / f"{_day(1_700_000_000)}_topic__part1"
+    subject_dir = relative_output / "topic"
     md_file = subject_dir / "thread.md"
     content = md_file.read_text(encoding="utf-8")
     assert f"[a.pdf]({ATTACHMENT_DIR_NAME}/{_attachment_message_dir_name('1')}/a.pdf) (100 bytes)" in content
@@ -455,7 +542,7 @@ def test_export_all_with_attachments_uses_saved_names_when_metadata_missing(tmp_
     )
 
     assert stats.attachments_downloaded == 1
-    subject_dir = output_dir / f"{_day(1_700_000_000)}_topic__part1"
+    subject_dir = output_dir / "topic"
     md_file = subject_dir / "thread.md"
     content = md_file.read_text(encoding="utf-8")
     assert f"[downloaded.pdf]({ATTACHMENT_DIR_NAME}/{_attachment_message_dir_name('1')}/downloaded.pdf)" in content
@@ -499,7 +586,7 @@ def test_export_all_with_attachments_uses_short_attachment_directories(tmp_path:
     assert saved_dir.name == _attachment_message_dir_name(long_message_id)
     assert len(saved_dir.name) < 20
 
-    subject_dir = output_dir / f"{_day(1_700_000_000)}_very long topic__part1"
+    subject_dir = output_dir / "very long topic"
     md_file = subject_dir / "thread.md"
     content = md_file.read_text(encoding="utf-8")
     assert f"[report.pdf]({ATTACHMENT_DIR_NAME}/{_attachment_message_dir_name(long_message_id)}/report.pdf)" in content
@@ -538,7 +625,7 @@ def test_export_all_does_not_mark_state_when_write_fails(tmp_path: Path):
         def mkdir(self, *args, **kwargs):
             return None
 
-    try:
+    with pytest.raises(OSError):
         export_all(
             output_dir=_BrokenOutputDir(),
             state_path=state_path,
@@ -546,12 +633,9 @@ def test_export_all_does_not_mark_state_when_write_fails(tmp_path: Path):
             source=source,
             timezone_mode="utc",
         )
-        assert False, "expected OSError"
-    except OSError:
-        pass
 
     store = AttachmentIndex(index_path)
-    assert store.message_ids_for_group("topic__part1") == ()
+    assert store.message_ids_for_group("topic") == ()
     assert not state_path.exists()
 
 
