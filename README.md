@@ -9,6 +9,7 @@ Implemented:
 - Group part split (time gap / participant overlap)
 - Markdown rendering with per-mail attachment metadata and attachment links
 - HTML mail body conversion (including HTML tables -> Markdown tables)
+- Reply history trimming to avoid duplicate thread content
 - Incremental export state store
 - Windows local Outlook client (win32com) for mail traversal
 - On-demand attachment download by message-id or subject-file
@@ -98,6 +99,16 @@ When `--with-attachments` is enabled:
 - Attachments are placed in the same date folder as markdown:
   - `OUTPUT/YYYY-MM-DD/<group>.attachments/<message_id>/...`
 - Markdown attachment list uses relative clickable links to downloaded files.
+
+## Reply History Trimming
+
+The tool automatically removes quoted reply history from email bodies to prevent duplicate content within the same thread. Recognizes:
+- "-----Original Message-----" delimiters
+- "On ... wrote:" patterns (English and Chinese)
+- Reply header blocks (From/Sent/To/Subject/Date)
+- Quoted reply headers (> From: ...)
+
+Trimming requires at least 3 canonical headers to avoid false positives.
 
 ## Fetch attachments on demand
 
