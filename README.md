@@ -6,14 +6,14 @@ Local tool to export Outlook emails into Markdown files.
 
 Implemented:
 - Subject normalization and subject-based grouping
-- Group part split (time gap / participant overlap)
+- One subject folder per normalized topic with a single date-range markdown file (`YYYY.MM.DD-YYYY.MM.DD.md`)
 - Markdown rendering with per-mail attachment metadata and attachment links
 - HTML mail body conversion (including HTML tables -> Markdown tables)
-- Reply history trimming to avoid duplicate thread content
+- Reply history trimming + duplicate content trimming within the same thread
 - Incremental export state store
 - Windows local Outlook client (win32com) for mail traversal
-- On-demand attachment download by message-id or subject-file
-- Export by date folder (`YYYY-MM-DD`) with optional in-export attachment download
+- On-demand attachment download by `message-id` or `subject-file`
+- Optional in-export attachment download into per-message `_attachments` directories
 
 ## Requirements
 
@@ -72,8 +72,8 @@ Date filter behavior:
 - Both options are optional and can be used independently.
 
 Output structure:
-- Markdown files are exported under date folders:
-  - `OUTPUT/YYYY-MM-DD/<group>.md`
+- Markdown files are exported under subject folders:
+  - `OUTPUT/<normalized-subject>/<YYYY.MM.DD-YYYY.MM.DD>.md`
 
 Export with explicit timezone mode:
 
@@ -96,8 +96,8 @@ python3 main.py export \
 ```
 
 When `--with-attachments` is enabled:
-- Attachments are placed in the same date folder as markdown:
-  - `OUTPUT/YYYY-MM-DD/<group>.attachments/<message_id>/...`
+- Attachments are placed in each subject folder under `_attachments` with hashed message directories:
+  - `OUTPUT/<normalized-subject>/_attachments/m_<message-hash>/...`
 - Markdown attachment list uses relative clickable links to downloaded files.
 
 ## Reply History Trimming
@@ -129,5 +129,5 @@ python3 main.py fetch-attachments \
   --output ./exports/attachments \
   --index ./exports/state/attachment-index.json \
   --by subject-file \
-  --value ./exports/md/topic__part1.md
+  --value ./exports/md/topic/2026.04.12-2026.05.12.md
 ```
