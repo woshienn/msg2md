@@ -102,13 +102,14 @@ When `--with-attachments` is enabled:
 
 ## Reply History Trimming
 
-The tool automatically removes quoted reply history from email bodies to prevent duplicate content within the same thread. Recognizes:
+The tool automatically removes quoted reply history from email bodies to prevent duplicate content within the same thread. It recognizes:
 - "-----Original Message-----" delimiters
-- "On ... wrote:" patterns (English and Chinese)
-- Reply header blocks (From/Sent/To/Subject/Date)
-- Quoted reply headers (> From: ...)
+- "On ... wrote:" / "在 ... 写道：" patterns
+- Canonical reply header blocks (`From/Sent/To/Subject/Date`, requires at least 3 header lines with date + sender + recipient/subject)
+- Loose history marker lines like `From:` / `收件人：` when they appear in reply-like context (for example quoted lines or after a blank separator)
+- Embedded `Message-ID:` lines that match another mail in the same subject group when nearby reply-header context exists
 
-Trimming requires at least 3 canonical headers to avoid false positives.
+These guards are designed to reduce false positives when normal body text contains words like `From:`.
 
 ## Fetch attachments on demand
 
@@ -131,3 +132,5 @@ python3 main.py fetch-attachments \
   --by subject-file \
   --value ./exports/md/topic/2026.04.12-2026.05.12.md
 ```
+
+`--by subject-file` accepts both legacy `<group>.md` style and current `<subject>/<date-range>.md` style paths.
