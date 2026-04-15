@@ -27,7 +27,6 @@ def _format_ts(ts: int, *, timezone_mode: str) -> str:
     return datetime.fromtimestamp(ts, tz=tz).isoformat()
 
 
-
 _ORIGINAL_MESSAGE_LINE_RE = re.compile(
     r"^-{2,}\s*(original message|原始邮件)\s*-{2,}$", re.IGNORECASE
 )
@@ -37,11 +36,14 @@ _REPLY_HEADER_FIELD_RE = re.compile(
     re.IGNORECASE,
 )
 _REPLY_DATE_FIELD_RE = re.compile(r"^(sent|date|发送时间|日期)\s*[:：]\s*", re.IGNORECASE)
+_EMBEDDED_MESSAGE_ID_RE = re.compile(r"^\s*message-id\s*[:：]\s*<?([^>\s]+)>?\s*$", re.IGNORECASE)
+_LOOSE_HISTORY_START_RE = re.compile(r"^(from|收件人)\s*[:：]\s*", re.IGNORECASE)
 _MIN_NON_EMPTY_LINES_FOR_TRIM = 1
 _MIN_REMAINING_NON_EMPTY_LINES = 1
 
 
 def _normalize_body_text(body_text: str) -> str:
+
     stripped_lines = [line.rstrip() for line in body_text.splitlines()]
     compacted: list[str] = []
     previous_blank = True
@@ -60,7 +62,6 @@ def _normalize_body_text(body_text: str) -> str:
 
 
 def _normalize_for_comparison(text: str) -> str:
-    """Normalize text for duplicate detection: lowercase, collapse whitespace, remove punctuation."""
     normalized = text.lower()
     normalized = re.sub(r"[^\w\s]", "", normalized)
     normalized = re.sub(r"\s+", " ", normalized)
@@ -68,7 +69,6 @@ def _normalize_for_comparison(text: str) -> str:
 
 
 def _find_duplicate_content_start(body: str, seen_bodies: set[str]) -> int | None:
-    """Find where duplicate content starts by comparing with previously seen bodies."""
     lines = body.splitlines()
     if not lines:
         return None
@@ -93,7 +93,6 @@ def _find_duplicate_content_start(body: str, seen_bodies: set[str]) -> int | Non
 
 
 def _strip_duplicate_content(body: str, seen_bodies: set[str]) -> str:
-    """Remove content that duplicates previously seen email bodies."""
     if not body or not seen_bodies:
         return body
 
@@ -118,15 +117,53 @@ def _strip_quote_marker(line: str) -> str:
     stripped = line.strip()
     if not stripped.startswith(">"):
         return stripped
-    return stripped.lstrip(">").strip()
+    return stripped.lstrip(">")
 
 
 def _is_reply_header_line(line: str) -> bool:
-    return bool(_REPLY_HEADER_FIELD_RE.match(_strip_quote_marker(line)))
+    return bool(_REPLY_HEADER_FIELD_RE.match(_strip_quote_marker(line).strip()))
 
 
 def _is_reply_date_line(line: str) -> bool:
-    return bool(_REPLY_DATE_FIELD_RE.match(_strip_quote_marker(line)))
+    return bool(_REPLY_DATE_FIELD_RE.match(_strip_quote_marker(line).strip()))
+
+
+def _normalize_message_id(message_id: str) -> str:
+    return message_id.strip().strip("<>").lower()
+
+
+def _embedded_message_id_from_line(line: str) -> str | None:
+    matched = _EMBEDDED_MESSAGE_ID_RE.match(_strip_quote_marker(line).strip())
+    if not matched:
+        return None
+    return _normalize_message_id(matched.group(1))
+
+
+def _is_loose_history_start_line(line: str) -> bool:
+    return bool(_LOOSE_HISTORY_START_RE.match(_strip_quote_marker(line).strip()))
+
+
+def _has_loose_history_context(lines: list[str], idx: int, line: str) -> bool:
+    if line.lstrip().startswith(">"):
+        return True
+    if idx == 0:
+        return False
+    return not lines[idx - 1].strip()
+
+
+def _has_embedded_message_id_context(lines: list[str], idx: int, line: str) -> bool:
+    if line.lstrip().startswith(">"):
+        return True
+
+    window_start = max(0, idx - 2)
+    window_end = min(len(lines), idx + 3)
+    for probe_idx in range(window_start, window_end):
+        if probe_idx == idx:
+            continue
+        if _is_reply_header_line(lines[probe_idx]):
+            return True
+
+    return False
 
 
 def _reply_header_block_start(lines: list[str]) -> int | None:
@@ -147,7 +184,7 @@ def _reply_header_block_start(lines: list[str]) -> int | None:
                 break
 
             matched += 1
-            probe_content = _strip_quote_marker(probe)
+            probe_content = _strip_quote_marker(probe).strip()
             if _is_reply_date_line(probe):
                 has_date_field = True
             if re.match(r"^(from|发件人)\s*[:：]\s*", probe_content, re.IGNORECASE):
@@ -161,7 +198,7 @@ def _reply_header_block_start(lines: list[str]) -> int | None:
     return None
 
 
-def _find_reply_history_start(lines: list[str]) -> int | None:
+def _find_reply_history_start(lines: list[str], existing_message_ids: set[str]) -> int | None:
     header_block = _reply_header_block_start(lines)
 
     for idx, line in enumerate(lines):
@@ -170,18 +207,27 @@ def _find_reply_history_start(lines: list[str]) -> int | None:
             return idx
         if _ON_WROTE_RE.match(stripped):
             return idx
+        embedded_message_id = _embedded_message_id_from_line(line)
+        if (
+            embedded_message_id
+            and embedded_message_id in existing_message_ids
+            and _has_embedded_message_id_context(lines, idx, line)
+        ):
+            return idx
         if header_block is not None and idx == header_block:
+            return idx
+        if _is_loose_history_start_line(line) and _has_loose_history_context(lines, idx, line):
             return idx
 
     return None
 
 
-def _strip_reply_history(body: str) -> str:
+def _strip_reply_history(body: str, existing_message_ids: set[str]) -> str:
     lines = body.splitlines()
     if not lines:
         return body
 
-    cutoff = _find_reply_history_start(lines)
+    cutoff = _find_reply_history_start(lines, existing_message_ids)
     if cutoff is None:
         return body
 
@@ -196,63 +242,12 @@ def _strip_reply_history(body: str) -> str:
     return candidate
 
 
-def _normalize_for_comparison(text: str) -> str:
-    """Normalize text for duplicate detection: lowercase, collapse whitespace, remove punctuation."""
-    normalized = text.lower()
-    normalized = re.sub(r"[^\w\s]", "", normalized)
-    normalized = re.sub(r"\s+", " ", normalized)
-    return normalized.strip()
-
-
-def _find_duplicate_content_start(body: str, seen_bodies: set[str]) -> int | None:
-    """Find where duplicate content starts by comparing with previously seen bodies."""
-    lines = body.splitlines()
-    if not lines:
-        return None
-
-    for start_idx in range(len(lines)):
-        remaining = "\n".join(lines[start_idx:])
-        normalized_remaining = _normalize_for_comparison(remaining)
-
-        if not normalized_remaining:
-            continue
-
-        for seen in seen_bodies:
-            normalized_seen = _normalize_for_comparison(seen)
-            if not normalized_seen:
-                continue
-
-            if normalized_remaining in normalized_seen or normalized_seen in normalized_remaining:
-                if len(normalized_remaining) > 50:
-                    return start_idx
-
-    return None
-
-
-def _strip_duplicate_content(body: str, seen_bodies: set[str]) -> str:
-    """Remove content that duplicates previously seen email bodies."""
-    if not body or not seen_bodies:
-        return body
-
-    cutoff = _find_duplicate_content_start(body, seen_bodies)
-    if cutoff is None:
-        return body
-
-    lines = body.splitlines()
-    prefix = lines[:cutoff]
-
-    if len([line for line in prefix if line.strip()]) < 1:
-        return body
-
-    return "\n".join(prefix).strip()
-
 
 def _should_prefer_html(mail: MailLike) -> bool:
     return "<table" in mail.body_html.lower()
 
 
-def _render_body(mail: MailLike, seen_bodies: set[str]) -> tuple[list[str], str]:
-    """Render mail body and return (lines, normalized_body) for duplicate tracking."""
+def _render_body(mail: MailLike, seen_bodies: set[str], other_message_ids: set[str]) -> tuple[list[str], str]:
     plain = _normalize_body_text(mail.body_text) if mail.body_text else ""
     html_converted = ""
 
@@ -270,7 +265,7 @@ def _render_body(mail: MailLike, seen_bodies: set[str]) -> tuple[list[str], str]
     if not chosen_body:
         return (["### Body", "(empty)"], "")
 
-    trimmed_reply = _strip_reply_history(chosen_body)
+    trimmed_reply = _strip_reply_history(chosen_body, other_message_ids)
     trimmed_duplicate = _strip_duplicate_content(trimmed_reply, seen_bodies)
 
     if not trimmed_duplicate:
@@ -321,6 +316,8 @@ def render_group_markdown(
         "",
     ]
 
+    ordered_message_ids = {_normalize_message_id(mail.message_id) for mail in ordered if mail.message_id.strip()}
+
     for idx, mail in enumerate(ordered, start=1):
         recipients = ", ".join(mail.recipients)
         links = links_by_message_id.get(mail.message_id, ())
@@ -338,11 +335,14 @@ def render_group_markdown(
         )
 
         lines.extend(_attachment_lines(mail, links))
-        body_lines, original_body = _render_body(mail, seen_bodies)
+        current_message_id = _normalize_message_id(mail.message_id)
+        other_message_ids = ordered_message_ids - {current_message_id}
+        body_lines, original_body = _render_body(mail, seen_bodies, other_message_ids)
         lines.extend(body_lines)
         if original_body:
             seen_bodies.add(original_body)
         lines.append("")
 
     return "\n".join(lines).rstrip() + "\n"
+
 

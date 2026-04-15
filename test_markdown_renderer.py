@@ -326,7 +326,7 @@ def test_render_group_markdown_strips_quoted_history_in_html_converted_body():
     assert "> Sent:" not in content
 
 
-def test_render_group_markdown_does_not_over_strip_normal_content():
+def test_render_group_markdown_strips_on_single_from_marker_line():
     group = GroupedMail(
         group_key="topic__part1",
         subject="Topic",
@@ -337,15 +337,103 @@ def test_render_group_markdown_does_not_over_strip_normal_content():
                 "a@example.com",
                 ("b@example.com",),
                 1_700_000_000,
-                body_text="From: finance team\nBudget increased by 8%.",
+                body_text=(
+                    "Latest update\n"
+                    "Please proceed\n\n"
+                    "From: alice@example.com\n"
+                    "Old content"
+                ),
             ),
         ),
     )
 
     content = render_group_markdown(group)
 
+    assert "Latest update" in content
+    assert "Please proceed" in content
+    assert "From: alice@example.com" not in content
+    assert "Old content" not in content
+
+
+def test_render_group_markdown_strips_on_single_chinese_recipient_marker_line():
+    group = GroupedMail(
+        group_key="topic__part1",
+        subject="Topic",
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                body_text=(
+                    "已处理，见上文\n\n"
+                    "收件人：bob@example.com\n"
+                    "历史内容"
+                ),
+            ),
+        ),
+    )
+
+    content = render_group_markdown(group)
+
+    assert "已处理，见上文" in content
+    assert "收件人：bob@example.com" not in content
+    assert "历史内容" not in content
+
+
+def test_render_group_markdown_does_not_over_strip_mid_body_from_line():
+    group = GroupedMail(
+        group_key="topic__part1",
+        subject="Topic",
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                body_text=(
+                    "Summary line\n"
+                    "From: finance team\n"
+                    "Budget increased by 8%."
+                ),
+            ),
+        ),
+    )
+
+    content = render_group_markdown(group)
+
+    assert "Summary line" in content
     assert "From: finance team" in content
     assert "Budget increased by 8%." in content
+
+
+def test_render_group_markdown_strips_chinese_on_wrote_pattern():
+    group = GroupedMail(
+        group_key="topic__part1",
+        subject="Topic",
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                body_text=(
+                    "已处理。\n\n"
+                    "在 2026年4月15日，Bob 写道：\n"
+                    "> 之前的内容"
+                ),
+            ),
+        ),
+    )
+
+    content = render_group_markdown(group)
+
+    assert "已处理。" in content
+    assert "写道" not in content
+    assert "之前的内容" not in content
 
 
 def test_render_group_markdown_strips_unquoted_reply_header_block():
@@ -380,30 +468,36 @@ def test_render_group_markdown_strips_unquoted_reply_header_block():
     assert "Initial decision" not in content
 
 
-def test_render_group_markdown_strips_chinese_on_wrote_pattern():
+def test_render_group_markdown_keeps_message_id_line_without_reply_context():
     group = GroupedMail(
-        group_key="topic__part1",
+        group_key="topic",
         subject="Topic",
         mails=(
             _mail(
-                "1",
+                "1@example.com",
                 "Topic",
                 "a@example.com",
                 ("b@example.com",),
-                1_700_000_000,
+                1_700_000_100,
                 body_text=(
-                    "已经处理完成\n"
-                    "请查看最新结果\n\n"
-                    "在 2026年4月14日 09:00，Bob 写道：\n"
-                    "> 历史内容"
+                    "Investigated delivery issue\n\n"
+                    "Message-ID: <2@example.com>\n"
+                    "Root cause confirmed"
                 ),
+            ),
+            _mail(
+                "2@example.com",
+                "RE: Topic",
+                "b@example.com",
+                ("a@example.com",),
+                1_700_000_000,
+                body_text="Older context",
             ),
         ),
     )
 
     content = render_group_markdown(group)
 
-    assert "已经处理完成" in content
-    assert "请查看最新结果" in content
-    assert "写道" not in content
-    assert "历史内容" not in content
+    assert "Message-ID: <2@example.com>" in content
+    assert "Root cause confirmed" in content
+

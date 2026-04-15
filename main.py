@@ -82,6 +82,15 @@ def _attachment_message_dir_name(message_id: str) -> str:
     return f"m_{digest}"
 
 
+def _date_range_md_filename(mails: Tuple[MailLike, ...], *, timezone_mode: str) -> str:
+    tz = _tzinfo_for_mode(timezone_mode)
+    start_ts = min(mail.sent_ts for mail in mails)
+    end_ts = max(mail.sent_ts for mail in mails)
+    start = datetime.fromtimestamp(start_ts, tz=tz).strftime("%Y.%m.%d")
+    end = datetime.fromtimestamp(end_ts, tz=tz).strftime("%Y.%m.%d")
+    return f"{start}-{end}.md"
+
+
 def export_all(
     output_dir: Path,
     state_path: Path,
@@ -143,7 +152,6 @@ def export_all(
         subject_dir.mkdir(parents=True, exist_ok=True)
         resolved_subject_dir = subject_dir.resolve()
 
-        safe_group = _safe_filename(key)
         attachment_links: Dict[str, Tuple[str, ...]] = {}
 
         if with_attachments and attachment_source is not None:
@@ -164,10 +172,11 @@ def export_all(
             timezone_mode=timezone_mode,
             attachment_links_by_message_id=attachment_links,
         )
-        file_path = subject_dir / "thread.md"
+        for old_md in subject_dir.glob("*.md"):
+            old_md.unlink()
+        file_path = subject_dir / _date_range_md_filename(sorted_mails, timezone_mode=timezone_mode)
         file_path.write_text(content, encoding="utf-8")
         files_written += 1
-
 
     for message_id, key, subject in pending_index_rows:
         store.mark_processed(message_id, key)

@@ -52,3 +52,21 @@ def test_fetch_attachments_by_subject_file(tmp_path: Path):
 
     assert stats.requested == 2
     assert stats.downloaded == 2
+
+
+def test_fetch_attachments_by_subject_file_uses_parent_folder_name(tmp_path: Path):
+    index = AttachmentIndex(tmp_path / "index.json")
+    index.add_message("m1", "topic", "topic")
+    index.add_message("m2", "topic", "topic")
+    source = _FakeAttachmentSource({"m1": ("a.txt",), "m2": ("b.txt",)})
+
+    stats = fetch_attachments(
+        source=source,
+        index=index,
+        output_dir=tmp_path / "files",
+        by="subject-file",
+        value=str(tmp_path / "topic" / "2026.04.12-2026.05.12.md"),
+    )
+
+    assert stats.requested == 2
+    assert stats.downloaded == 2

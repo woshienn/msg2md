@@ -23,8 +23,13 @@ def _resolve_message_ids(index: AttachmentIndex, by: str, value: str) -> Tuple[s
         return (normalized,) if normalized else ()
 
     if by == "subject-file":
-        group_key = Path(value).stem
-        return index.message_ids_for_group(group_key)
+        path_value = Path(value)
+        group_key = path_value.parent.name.strip()
+        if group_key:
+            by_parent = index.message_ids_for_group(group_key)
+            if by_parent:
+                return by_parent
+        return index.message_ids_for_group(path_value.stem)
 
     raise ValueError(f"unsupported selector: {by}")
 
