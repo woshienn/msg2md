@@ -76,7 +76,8 @@ def test_export_all_writes_grouped_markdown_and_state(tmp_path: Path):
     assert stats.skipped == 0
     assert stats.files_written == 1
 
-    md_file = output_dir / _day(1_700_000_000) / "design review__part1.md"
+    subject_dir = output_dir / f"{_day(1_700_000_100)}_design review__part1"
+    md_file = subject_dir / "thread.md"
     assert md_file.exists()
     content = md_file.read_text(encoding="utf-8")
     assert "- Mail count: 2" in content
@@ -125,7 +126,8 @@ def test_export_all_strips_reply_history_to_avoid_repeated_thread_body(tmp_path:
     )
 
     assert stats.exported == 2
-    md_file = output_dir / _day(1_700_000_000) / "topic__part1.md"
+    subject_dir = output_dir / f"{_day(1_700_000_100)}_topic__part1"
+    md_file = subject_dir / "thread.md"
     content = md_file.read_text(encoding="utf-8")
     assert "Follow-up update" in content
     assert "Merged to master" in content
@@ -175,7 +177,8 @@ def test_export_all_strips_unquoted_reply_header_block_to_avoid_duplicate_thread
     )
 
     assert stats.exported == 2
-    md_file = output_dir / _day(1_700_000_000) / "topic__part1.md"
+    subject_dir = output_dir / f"{_day(1_700_000_100)}_topic__part1"
+    md_file = subject_dir / "thread.md"
     content = md_file.read_text(encoding="utf-8")
     assert "Follow-up update" in content
     assert "Merged to master" in content
@@ -208,7 +211,8 @@ def test_export_all_skips_duplicate_message_ids_in_single_run(tmp_path: Path):
     assert stats.skipped == 1
     assert stats.files_written == 1
 
-    md_file = output_dir / _day(1_700_000_000) / "topic__part1.md"
+    subject_dir = output_dir / f"{_day(1_700_000_200)}_topic__part1"
+    md_file = subject_dir / "thread.md"
     content = md_file.read_text(encoding="utf-8")
     assert content.count("- Message-ID: 1") == 1
     assert content.count("- Message-ID: 2") == 1
@@ -266,8 +270,8 @@ def test_export_all_splits_parts_for_large_time_gap(tmp_path: Path):
     )
 
     assert stats.files_written == 2
-    assert (output_dir / _day(first_ts) / "status sync__part1.md").exists()
-    assert (output_dir / _day(second_ts) / "status sync__part2.md").exists()
+    assert (output_dir / f"{_day(first_ts)}_status sync__part1" / "thread.md").exists()
+    assert (output_dir / f"{_day(second_ts)}_status sync__part2" / "thread.md").exists()
 
 
 def test_export_all_writes_attachment_index(tmp_path: Path):
@@ -364,10 +368,11 @@ def test_export_all_with_attachments_writes_links_and_counts(tmp_path: Path):
     assert stats.attachments_downloaded == 2
     assert len(source.saved_calls) == 2
 
-    md_file = output_dir / _day(1_700_000_000) / "topic__part1.md"
+    subject_dir = output_dir / f"{_day(1_700_000_100)}_topic__part1"
+    md_file = subject_dir / "thread.md"
     content = md_file.read_text(encoding="utf-8")
-    assert f"[a.pdf]({ATTACHMENT_DIR_NAME}/topic__part1/{_attachment_message_dir_name('1')}/a.pdf) (100 bytes)" in content
-    assert f"[b.png]({ATTACHMENT_DIR_NAME}/topic__part1/{_attachment_message_dir_name('2')}/b.png) (200 bytes)" in content
+    assert f"[a.pdf]({ATTACHMENT_DIR_NAME}/{_attachment_message_dir_name('1')}/a.pdf) (100 bytes)" in content
+    assert f"[b.png]({ATTACHMENT_DIR_NAME}/{_attachment_message_dir_name('2')}/b.png) (200 bytes)" in content
 
 
 def test_export_all_with_attachments_accepts_absolute_saved_paths_with_relative_output_dir(tmp_path: Path, monkeypatch):
@@ -409,9 +414,10 @@ def test_export_all_with_attachments_accepts_absolute_saved_paths_with_relative_
     )
 
     assert stats.exported == 1
-    md_file = relative_output / _day(1_700_000_000) / "topic__part1.md"
+    subject_dir = relative_output / f"{_day(1_700_000_000)}_topic__part1"
+    md_file = subject_dir / "thread.md"
     content = md_file.read_text(encoding="utf-8")
-    assert f"[a.pdf]({ATTACHMENT_DIR_NAME}/topic__part1/{_attachment_message_dir_name('1')}/a.pdf) (100 bytes)" in content
+    assert f"[a.pdf]({ATTACHMENT_DIR_NAME}/{_attachment_message_dir_name('1')}/a.pdf) (100 bytes)" in content
 
 
 
@@ -449,9 +455,10 @@ def test_export_all_with_attachments_uses_saved_names_when_metadata_missing(tmp_
     )
 
     assert stats.attachments_downloaded == 1
-    md_file = output_dir / _day(1_700_000_000) / "topic__part1.md"
+    subject_dir = output_dir / f"{_day(1_700_000_000)}_topic__part1"
+    md_file = subject_dir / "thread.md"
     content = md_file.read_text(encoding="utf-8")
-    assert f"[downloaded.pdf]({ATTACHMENT_DIR_NAME}/topic__part1/{_attachment_message_dir_name('1')}/downloaded.pdf)" in content
+    assert f"[downloaded.pdf]({ATTACHMENT_DIR_NAME}/{_attachment_message_dir_name('1')}/downloaded.pdf)" in content
 
 
 
@@ -488,14 +495,14 @@ def test_export_all_with_attachments_uses_short_attachment_directories(tmp_path:
 
     saved_message_id, saved_dir = source.saved_calls[0]
     assert saved_message_id == long_message_id
-    assert saved_dir.parent.name == "very long topic__part1"
-    assert saved_dir.parent.parent.name == ATTACHMENT_DIR_NAME
+    assert saved_dir.parent.name == ATTACHMENT_DIR_NAME
     assert saved_dir.name == _attachment_message_dir_name(long_message_id)
     assert len(saved_dir.name) < 20
 
-    md_file = output_dir / _day(1_700_000_000) / "very long topic__part1.md"
+    subject_dir = output_dir / f"{_day(1_700_000_000)}_very long topic__part1"
+    md_file = subject_dir / "thread.md"
     content = md_file.read_text(encoding="utf-8")
-    assert f"[report.pdf]({ATTACHMENT_DIR_NAME}/very long topic__part1/{_attachment_message_dir_name(long_message_id)}/report.pdf)" in content
+    assert f"[report.pdf]({ATTACHMENT_DIR_NAME}/{_attachment_message_dir_name(long_message_id)}/report.pdf)" in content
 
 
 

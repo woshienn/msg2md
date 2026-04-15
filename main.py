@@ -139,22 +139,24 @@ def export_all(
     for key, mails in grouped.items():
         sorted_mails = tuple(sorted(mails, key=lambda m: m.sent_ts))
         subject = normalize_subject(sorted_mails[0].subject)
-        date_dir = output_dir / _day_folder_name(sorted_mails[0].sent_ts, timezone_mode=timezone_mode)
-        date_dir.mkdir(parents=True, exist_ok=True)
-        resolved_date_dir = date_dir.resolve()
+        latest_ts = sorted_mails[-1].sent_ts
+        date_prefix = _day_folder_name(latest_ts, timezone_mode=timezone_mode)
+        subject_dir = output_dir / f"{date_prefix}_{_safe_filename(key)}"
+        subject_dir.mkdir(parents=True, exist_ok=True)
+        resolved_subject_dir = subject_dir.resolve()
 
         safe_group = _safe_filename(key)
         attachment_links: Dict[str, Tuple[str, ...]] = {}
 
         if with_attachments and attachment_source is not None:
-            attachment_root = date_dir / ATTACHMENT_DIR_NAME / safe_group
+            attachment_root = subject_dir / ATTACHMENT_DIR_NAME
             for mail in sorted_mails:
                 message_dir = (attachment_root / _attachment_message_dir_name(mail.message_id)).resolve()
                 saved = attachment_source.save_attachments(mail.message_id, message_dir)
                 attachments_downloaded += len(saved)
                 if saved:
                     attachment_links[mail.message_id] = tuple(
-                        str((path if path.is_absolute() else message_dir / path).resolve().relative_to(resolved_date_dir)).replace("\\", "/")
+                        str((path if path.is_absolute() else message_dir / path).resolve().relative_to(resolved_subject_dir)).replace("\\", "/")
                         for path in saved
                     )
 
@@ -164,7 +166,7 @@ def export_all(
             timezone_mode=timezone_mode,
             attachment_links_by_message_id=attachment_links,
         )
-        file_path = date_dir / f"{safe_group}.md"
+        file_path = subject_dir / "thread.md"
         file_path.write_text(content, encoding="utf-8")
         files_written += 1
 
