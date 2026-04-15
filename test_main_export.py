@@ -13,6 +13,8 @@ def _mail(
     recipients: tuple[str, ...],
     ts: int,
     attachments: tuple[AttachmentMeta, ...] = (),
+    body_text: str = "",
+    body_html: str = "",
 ) -> MailLike:
     return MailLike(
         message_id=mid,
@@ -21,6 +23,8 @@ def _mail(
         recipients=recipients,
         sent_ts=ts,
         attachments=attachments,
+        body_text=body_text,
+        body_html=body_html,
     )
 
 
@@ -78,6 +82,105 @@ def test_export_all_writes_grouped_markdown_and_state(tmp_path: Path):
     assert "- Mail count: 2" in content
     assert "- Message-ID: 1" in content
     assert "- Message-ID: 2" in content
+
+
+def test_export_all_strips_reply_history_to_avoid_repeated_thread_body(tmp_path: Path):
+    output_dir = tmp_path / "out"
+    state_path = tmp_path / "state" / "state.json"
+    index_path = tmp_path / "state" / "attachment-index.json"
+    source = FakeMailSource(
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                body_text="Initial decision\nKeep option A",
+            ),
+            _mail(
+                "2",
+                "RE: Topic",
+                "b@example.com",
+                ("a@example.com",),
+                1_700_000_100,
+                body_text=(
+                    "Follow-up update\nMerged to master\n\n"
+                    "-----Original Message-----\n"
+                    "From: a@example.com\n"
+                    "Sent: Monday\n"
+                    "Initial decision\n"
+                    "Keep option A"
+                ),
+            ),
+        )
+    )
+
+    stats = export_all(
+        output_dir=output_dir,
+        state_path=state_path,
+        index_path=index_path,
+        source=source,
+        timezone_mode="utc",
+    )
+
+    assert stats.exported == 2
+    md_file = output_dir / _day(1_700_000_000) / "topic__part1.md"
+    content = md_file.read_text(encoding="utf-8")
+    assert "Follow-up update" in content
+    assert "Merged to master" in content
+    assert content.count("Initial decision") == 1
+    assert content.count("Keep option A") == 1
+
+
+def test_export_all_strips_unquoted_reply_header_block_to_avoid_duplicate_thread_body(tmp_path: Path):
+    output_dir = tmp_path / "out"
+    state_path = tmp_path / "state" / "state.json"
+    index_path = tmp_path / "state" / "attachment-index.json"
+    source = FakeMailSource(
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                body_text="Initial decision\nKeep option A",
+            ),
+            _mail(
+                "2",
+                "RE: Topic",
+                "b@example.com",
+                ("a@example.com",),
+                1_700_000_100,
+                body_text=(
+                    "Follow-up update\nMerged to master\n\n"
+                    "From: a@example.com\n"
+                    "Sent: Monday\n"
+                    "To: b@example.com\n"
+                    "Subject: Topic\n"
+                    "Initial decision\n"
+                    "Keep option A"
+                ),
+            ),
+        )
+    )
+
+    stats = export_all(
+        output_dir=output_dir,
+        state_path=state_path,
+        index_path=index_path,
+        source=source,
+        timezone_mode="utc",
+    )
+
+    assert stats.exported == 2
+    md_file = output_dir / _day(1_700_000_000) / "topic__part1.md"
+    content = md_file.read_text(encoding="utf-8")
+    assert "Follow-up update" in content
+    assert "Merged to master" in content
+    assert content.count("Initial decision") == 1
+    assert content.count("Keep option A") == 1
 
 
 def test_export_all_skips_duplicate_message_ids_in_single_run(tmp_path: Path):

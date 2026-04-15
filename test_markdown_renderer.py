@@ -203,3 +203,207 @@ def test_render_group_markdown_compacts_excessive_blank_lines_in_text_body():
 
     assert "line1\n\nline2\n\nline3" in content
     assert "\n\n\n" not in content
+
+
+def test_render_group_markdown_strips_original_message_for_one_line_reply():
+    group = GroupedMail(
+        group_key="topic__part1",
+        subject="Topic",
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                body_text=(
+                    "Thanks\n\n"
+                    "-----Original Message-----\n"
+                    "From: alice@example.com\n"
+                    "Sent: Monday\n"
+                    "Old content"
+                ),
+            ),
+        ),
+    )
+
+    content = render_group_markdown(group)
+
+    assert "Thanks" in content
+    assert "-----Original Message-----" not in content
+    assert "Old content" not in content
+
+
+
+def test_render_group_markdown_strips_original_message_block_in_text_body():
+    group = GroupedMail(
+        group_key="topic__part1",
+        subject="Topic",
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                body_text=(
+                    "Latest update\n"
+                    "Please review the draft\n\n"
+                    "-----Original Message-----\n"
+                    "From: alice@example.com\n"
+                    "Sent: Monday\n"
+                    "Old content"
+                ),
+            ),
+        ),
+    )
+
+    content = render_group_markdown(group)
+
+    assert "Latest update" in content
+    assert "Please review the draft" in content
+    assert "-----Original Message-----" not in content
+    assert "Old content" not in content
+
+
+def test_render_group_markdown_strips_on_wrote_pattern():
+    group = GroupedMail(
+        group_key="topic__part1",
+        subject="Topic",
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                body_text=(
+                    "Thanks, done.\n"
+                    "Shipped in branch master.\n\n"
+                    "On Tue, Apr 14, 2026 at 9:00 AM Bob wrote:\n"
+                    "> prior note"
+                ),
+            ),
+        ),
+    )
+
+    content = render_group_markdown(group)
+
+    assert "Thanks, done." in content
+    assert "Shipped in branch master." in content
+    assert "wrote:" not in content
+    assert "prior note" not in content
+
+
+def test_render_group_markdown_strips_quoted_history_in_html_converted_body():
+    group = GroupedMail(
+        group_key="topic__part1",
+        subject="Topic",
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                body_text="",
+                body_html=(
+                    "<p>New summary</p>"
+                    "<p>Action item complete</p>"
+                    "<p>&gt; From: old@example.com</p>"
+                    "<p>&gt; Sent: Monday</p>"
+                    "<p>&gt; Subject: Topic</p>"
+                ),
+            ),
+        ),
+    )
+
+    content = render_group_markdown(group)
+
+    assert "New summary" in content
+    assert "Action item complete" in content
+    assert "> From:" not in content
+    assert "> Sent:" not in content
+
+
+def test_render_group_markdown_does_not_over_strip_normal_content():
+    group = GroupedMail(
+        group_key="topic__part1",
+        subject="Topic",
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                body_text="From: finance team\nBudget increased by 8%.",
+            ),
+        ),
+    )
+
+    content = render_group_markdown(group)
+
+    assert "From: finance team" in content
+    assert "Budget increased by 8%." in content
+
+
+def test_render_group_markdown_strips_unquoted_reply_header_block():
+    group = GroupedMail(
+        group_key="topic__part1",
+        subject="Topic",
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                body_text=(
+                    "Latest status\n"
+                    "Done and verified\n\n"
+                    "From: alice@example.com\n"
+                    "Sent: Monday, April 14, 2026 09:00\n"
+                    "To: bob@example.com\n"
+                    "Subject: Topic\n"
+                    "Initial decision"
+                ),
+            ),
+        ),
+    )
+
+    content = render_group_markdown(group)
+
+    assert "Latest status" in content
+    assert "Done and verified" in content
+    assert "From: alice@example.com" not in content
+    assert "Initial decision" not in content
+
+
+def test_render_group_markdown_strips_chinese_on_wrote_pattern():
+    group = GroupedMail(
+        group_key="topic__part1",
+        subject="Topic",
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                body_text=(
+                    "已经处理完成\n"
+                    "请查看最新结果\n\n"
+                    "在 2026年4月14日 09:00，Bob 写道：\n"
+                    "> 历史内容"
+                ),
+            ),
+        ),
+    )
+
+    content = render_group_markdown(group)
+
+    assert "已经处理完成" in content
+    assert "请查看最新结果" in content
+    assert "写道" not in content
+    assert "历史内容" not in content

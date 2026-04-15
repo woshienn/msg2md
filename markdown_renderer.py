@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import re
 from typing import Mapping, Tuple
 
 from html_to_markdown import html_to_markdown
@@ -26,6 +27,20 @@ def _format_ts(ts: int, *, timezone_mode: str) -> str:
     return datetime.fromtimestamp(ts, tz=tz).isoformat()
 
 
+
+_ORIGINAL_MESSAGE_LINE_RE = re.compile(
+    r"^-{2,}\s*(original message|原始邮件)\s*-{2,}$", re.IGNORECASE
+)
+_ON_WROTE_RE = re.compile(r"^(on\s+.+\s+wrote:|在\s*.+\s*写道[:：])\s*$", re.IGNORECASE)
+_REPLY_HEADER_FIELD_RE = re.compile(
+    r"^(from|sent|to|subject|date|发件人|发送时间|收件人|主题|日期)\s*[:：]\s*",
+    re.IGNORECASE,
+)
+_REPLY_DATE_FIELD_RE = re.compile(r"^(sent|date|发送时间|日期)\s*[:：]\s*", re.IGNORECASE)
+_MIN_NON_EMPTY_LINES_FOR_TRIM = 1
+_MIN_REMAINING_NON_EMPTY_LINES = 1
+
+
 def _normalize_body_text(body_text: str) -> str:
     stripped_lines = [line.rstrip() for line in body_text.splitlines()]
     compacted: list[str] = []
@@ -44,15 +59,101 @@ def _normalize_body_text(body_text: str) -> str:
     return "\n".join(compacted).strip()
 
 
+def _non_empty_line_count(lines: list[str]) -> int:
+    return sum(1 for line in lines if line.strip())
+
+
+def _strip_quote_marker(line: str) -> str:
+    stripped = line.strip()
+    if not stripped.startswith(">"):
+        return stripped
+    return stripped.lstrip(">").strip()
+
+
+def _is_reply_header_line(line: str) -> bool:
+    return bool(_REPLY_HEADER_FIELD_RE.match(_strip_quote_marker(line)))
+
+
+def _is_reply_date_line(line: str) -> bool:
+    return bool(_REPLY_DATE_FIELD_RE.match(_strip_quote_marker(line)))
+
+
+def _reply_header_block_start(lines: list[str]) -> int | None:
+    for idx, line in enumerate(lines):
+        if not _is_reply_header_line(line):
+            continue
+
+        matched = 0
+        has_date_field = False
+        has_sender_field = False
+        has_recipient_or_subject = False
+
+        for probe in lines[idx : idx + 8]:
+            probe_stripped = probe.strip()
+            if not probe_stripped:
+                break
+            if not _is_reply_header_line(probe):
+                break
+
+            matched += 1
+            probe_content = _strip_quote_marker(probe)
+            if _is_reply_date_line(probe):
+                has_date_field = True
+            if re.match(r"^(from|发件人)\s*[:：]\s*", probe_content, re.IGNORECASE):
+                has_sender_field = True
+            if re.match(r"^(to|subject|收件人|主题)\s*[:：]\s*", probe_content, re.IGNORECASE):
+                has_recipient_or_subject = True
+
+        if matched >= 3 and has_date_field and has_sender_field and has_recipient_or_subject:
+            return idx
+
+    return None
+
+
+def _find_reply_history_start(lines: list[str]) -> int | None:
+    header_block = _reply_header_block_start(lines)
+
+    for idx, line in enumerate(lines):
+        stripped = line.strip()
+        if _ORIGINAL_MESSAGE_LINE_RE.match(stripped):
+            return idx
+        if _ON_WROTE_RE.match(stripped):
+            return idx
+        if header_block is not None and idx == header_block:
+            return idx
+
+    return None
+
+
+def _strip_reply_history(body: str) -> str:
+    lines = body.splitlines()
+    if not lines:
+        return body
+
+    cutoff = _find_reply_history_start(lines)
+    if cutoff is None:
+        return body
+
+    prefix = lines[:cutoff]
+    if _non_empty_line_count(prefix) < _MIN_NON_EMPTY_LINES_FOR_TRIM:
+        return body
+
+    candidate = "\n".join(prefix).strip()
+    if _non_empty_line_count(candidate.splitlines()) < _MIN_REMAINING_NON_EMPTY_LINES:
+        return body
+
+    return candidate
+
+
 def _should_prefer_html(mail: MailLike) -> bool:
     return "<table" in mail.body_html.lower()
 
 
 def _render_body(mail: MailLike) -> list[str]:
-    plain = _normalize_body_text(mail.body_text) if mail.body_text else ""
+    plain = _strip_reply_history(_normalize_body_text(mail.body_text)) if mail.body_text else ""
 
     if mail.body_html:
-        converted = html_to_markdown(mail.body_html)
+        converted = _strip_reply_history(html_to_markdown(mail.body_html))
         if converted and (_should_prefer_html(mail) or not plain):
             return ["### Body", converted]
 
@@ -60,7 +161,7 @@ def _render_body(mail: MailLike) -> list[str]:
         return ["### Body", plain]
 
     if mail.body_html:
-        converted = html_to_markdown(mail.body_html)
+        converted = _strip_reply_history(html_to_markdown(mail.body_html))
         if converted:
             return ["### Body", converted]
 
