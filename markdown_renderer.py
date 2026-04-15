@@ -59,6 +59,57 @@ def _normalize_body_text(body_text: str) -> str:
     return "\n".join(compacted).strip()
 
 
+def _normalize_for_comparison(text: str) -> str:
+    """Normalize text for duplicate detection: lowercase, collapse whitespace, remove punctuation."""
+    normalized = text.lower()
+    normalized = re.sub(r"[^\w\s]", "", normalized)
+    normalized = re.sub(r"\s+", " ", normalized)
+    return normalized.strip()
+
+
+def _find_duplicate_content_start(body: str, seen_bodies: set[str]) -> int | None:
+    """Find where duplicate content starts by comparing with previously seen bodies."""
+    lines = body.splitlines()
+    if not lines:
+        return None
+
+    for start_idx in range(len(lines)):
+        remaining = "\n".join(lines[start_idx:])
+        normalized_remaining = _normalize_for_comparison(remaining)
+
+        if not normalized_remaining:
+            continue
+
+        for seen in seen_bodies:
+            normalized_seen = _normalize_for_comparison(seen)
+            if not normalized_seen:
+                continue
+
+            if normalized_remaining in normalized_seen or normalized_seen in normalized_remaining:
+                if len(normalized_remaining) > 50:
+                    return start_idx
+
+    return None
+
+
+def _strip_duplicate_content(body: str, seen_bodies: set[str]) -> str:
+    """Remove content that duplicates previously seen email bodies."""
+    if not body or not seen_bodies:
+        return body
+
+    cutoff = _find_duplicate_content_start(body, seen_bodies)
+    if cutoff is None:
+        return body
+
+    lines = body.splitlines()
+    prefix = lines[:cutoff]
+
+    if len([line for line in prefix if line.strip()]) < 1:
+        return body
+
+    return "\n".join(prefix).strip()
+
+
 def _non_empty_line_count(lines: list[str]) -> int:
     return sum(1 for line in lines if line.strip())
 
@@ -145,27 +196,87 @@ def _strip_reply_history(body: str) -> str:
     return candidate
 
 
+def _normalize_for_comparison(text: str) -> str:
+    """Normalize text for duplicate detection: lowercase, collapse whitespace, remove punctuation."""
+    normalized = text.lower()
+    normalized = re.sub(r"[^\w\s]", "", normalized)
+    normalized = re.sub(r"\s+", " ", normalized)
+    return normalized.strip()
+
+
+def _find_duplicate_content_start(body: str, seen_bodies: set[str]) -> int | None:
+    """Find where duplicate content starts by comparing with previously seen bodies."""
+    lines = body.splitlines()
+    if not lines:
+        return None
+
+    for start_idx in range(len(lines)):
+        remaining = "\n".join(lines[start_idx:])
+        normalized_remaining = _normalize_for_comparison(remaining)
+
+        if not normalized_remaining:
+            continue
+
+        for seen in seen_bodies:
+            normalized_seen = _normalize_for_comparison(seen)
+            if not normalized_seen:
+                continue
+
+            if normalized_remaining in normalized_seen or normalized_seen in normalized_remaining:
+                if len(normalized_remaining) > 50:
+                    return start_idx
+
+    return None
+
+
+def _strip_duplicate_content(body: str, seen_bodies: set[str]) -> str:
+    """Remove content that duplicates previously seen email bodies."""
+    if not body or not seen_bodies:
+        return body
+
+    cutoff = _find_duplicate_content_start(body, seen_bodies)
+    if cutoff is None:
+        return body
+
+    lines = body.splitlines()
+    prefix = lines[:cutoff]
+
+    if len([line for line in prefix if line.strip()]) < 1:
+        return body
+
+    return "\n".join(prefix).strip()
+
+
 def _should_prefer_html(mail: MailLike) -> bool:
     return "<table" in mail.body_html.lower()
 
 
-def _render_body(mail: MailLike) -> list[str]:
-    plain = _strip_reply_history(_normalize_body_text(mail.body_text)) if mail.body_text else ""
+def _render_body(mail: MailLike, seen_bodies: set[str]) -> tuple[list[str], str]:
+    """Render mail body and return (lines, normalized_body) for duplicate tracking."""
+    plain = _normalize_body_text(mail.body_text) if mail.body_text else ""
+    html_converted = ""
 
     if mail.body_html:
-        converted = _strip_reply_history(html_to_markdown(mail.body_html))
-        if converted and (_should_prefer_html(mail) or not plain):
-            return ["### Body", converted]
+        html_converted = html_to_markdown(mail.body_html)
 
-    if plain:
-        return ["### Body", plain]
+    chosen_body = ""
+    if html_converted and (_should_prefer_html(mail) or not plain):
+        chosen_body = html_converted
+    elif plain:
+        chosen_body = plain
+    elif html_converted:
+        chosen_body = html_converted
 
-    if mail.body_html:
-        converted = _strip_reply_history(html_to_markdown(mail.body_html))
-        if converted:
-            return ["### Body", converted]
+    if not chosen_body:
+        return (["### Body", "(empty)"], "")
 
-    return ["### Body", "(empty)"]
+    trimmed_reply = _strip_reply_history(chosen_body)
+    trimmed_duplicate = _strip_duplicate_content(trimmed_reply, seen_bodies)
+
+    if not trimmed_duplicate:
+        return (["### Body", "(empty)"], chosen_body)
+
+    return (["### Body", trimmed_duplicate], chosen_body)
 
 
 def _attachment_lines(mail: MailLike, links: tuple[str, ...]) -> list[str]:
@@ -201,6 +312,7 @@ def render_group_markdown(
 ) -> str:
     ordered = tuple(sorted(group.mails, key=lambda m: m.sent_ts))
     links_by_message_id = attachment_links_by_message_id or {}
+    seen_bodies: set[str] = set()
     lines: list[str] = [
         f"# {group.subject}",
         "",
@@ -226,7 +338,10 @@ def render_group_markdown(
         )
 
         lines.extend(_attachment_lines(mail, links))
-        lines.extend(_render_body(mail))
+        body_lines, original_body = _render_body(mail, seen_bodies)
+        lines.extend(body_lines)
+        if original_body:
+            seen_bodies.add(original_body)
         lines.append("")
 
     return "\n".join(lines).rstrip() + "\n"
