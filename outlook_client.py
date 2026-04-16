@@ -11,6 +11,7 @@ from subject_grouper import AttachmentMeta, MailLike
 
 
 MAIL_ITEM_CLASS = 43
+_SENDER_SMTP_MAPI_PROPTAG = "http://schemas.microsoft.com/mapi/proptag/0x5D01001F"
 
 
 class FolderSelectorError(ValueError):
@@ -195,7 +196,7 @@ class LocalOutlookClient:
             return None
 
         subject = str(getattr(item, "Subject", "") or "").strip() or "(no subject)"
-        sender = str(getattr(item, "SenderEmailAddress", "") or "").strip() or "unknown"
+        sender = self._resolve_sender(item)
         recipients_raw = str(getattr(item, "To", "") or "")
         recipients = self._split_recipients(recipients_raw)
         cc_raw = str(getattr(item, "CC", "") or "")
@@ -219,6 +220,57 @@ class LocalOutlookClient:
             body_text=body_text,
             body_html=body_html,
         )
+
+    def _resolve_sender(self, item: Any) -> str:
+        sender_email = str(getattr(item, "SenderEmailAddress", "") or "").strip()
+        if sender_email and not self._is_exchange_legacy_dn(sender_email):
+            return sender_email
+
+        sender_name = str(getattr(item, "SenderName", "") or "").strip()
+        sender_smtp = self._resolve_sender_smtp(item)
+
+        if sender_name and sender_smtp:
+            return f"{sender_name} <{sender_smtp}>"
+        if sender_smtp:
+            return sender_smtp
+        if sender_name:
+            return sender_name
+        if sender_email:
+            return sender_email
+        return "unknown"
+
+    def _resolve_sender_smtp(self, item: Any) -> str:
+        try:
+            sender = getattr(item, "Sender", None)
+        except Exception:
+            sender = None
+
+        if sender is not None:
+            try:
+                exchange_user = sender.GetExchangeUser()
+            except Exception:
+                exchange_user = None
+            if exchange_user is not None:
+                primary_smtp = str(getattr(exchange_user, "PrimarySmtpAddress", "") or "").strip()
+                if primary_smtp:
+                    return primary_smtp
+
+        try:
+            accessor = getattr(item, "PropertyAccessor", None)
+        except Exception:
+            accessor = None
+        if accessor is None:
+            return ""
+
+        try:
+            smtp_value = accessor.GetProperty(_SENDER_SMTP_MAPI_PROPTAG)
+        except Exception:
+            return ""
+
+        return str(smtp_value or "").strip()
+
+    def _is_exchange_legacy_dn(self, value: str) -> bool:
+        return value.strip().upper().startswith("/O=")
 
     def _to_unix_timestamp(self, sent_on: Any) -> int:
         if isinstance(sent_on, (int, float)):

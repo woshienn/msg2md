@@ -19,10 +19,16 @@ class _FakeMailItem:
         cc: str = "",
         body: str = "",
         html_body: str = "",
+        sender_name: str = "",
+        sender_obj=None,
+        property_accessor=None,
     ):
         self.EntryID = entry_id
         self.Subject = subject
         self.SenderEmailAddress = sender
+        self.SenderName = sender_name
+        self.Sender = sender_obj
+        self.PropertyAccessor = property_accessor
         self.To = to
         self.CC = cc
         self.SentOn = ts
@@ -34,6 +40,33 @@ class _FakeMailItemWithBrokenAttachmentsProperty(_FakeMailItem):
     @property
     def Attachments(self):
         raise RuntimeError("cannot read attachments")
+
+
+class _FakeExchangeUser:
+    def __init__(self, primary_smtp: str):
+        self.PrimarySmtpAddress = primary_smtp
+
+
+class _FakeSender:
+    def __init__(self, exchange_user=None, should_raise: bool = False):
+        self._exchange_user = exchange_user
+        self._should_raise = should_raise
+
+    def GetExchangeUser(self):
+        if self._should_raise:
+            raise RuntimeError("cannot get exchange user")
+        return self._exchange_user
+
+
+class _FakePropertyAccessor:
+    def __init__(self, value: str = "", should_raise: bool = False):
+        self._value = value
+        self._should_raise = should_raise
+
+    def GetProperty(self, _proptag: str):
+        if self._should_raise:
+            raise RuntimeError("cannot get property")
+        return self._value
 
 
 class _FakeItems:
@@ -163,6 +196,54 @@ def test_local_outlook_client_yields_maillike_from_nested_folders():
     assert mails[0].recipients == ("b@example.com", "c@example.com")
     assert mails[0].cc_recipients == ("d@example.com", "e@example.com", "f@example.com")
     assert mails[0].sent_ts == 1_700_000_000
+
+
+
+
+def test_local_outlook_client_resolves_exchange_legacy_sender_to_name_and_smtp():
+    mail = _FakeMailItem(
+        entry_id="m2",
+        subject="Topic",
+        sender="/O=EXCHANGELABS/OU=EXCHANGE ADMINISTRATIVE GROUP (FYDIBOHF23SPDLT)/CN=RECIPIENTS/CN=C4C8A1B4A0C640668A4529296F5FB01C",
+        to="b@example.com",
+        ts=1_700_000_000,
+        sender_name="Alice Chen",
+        sender_obj=_FakeSender(exchange_user=_FakeExchangeUser("alice@example.com")),
+    )
+    nested = _FakeFolder(name="Nested", items=(mail,), folders=())
+    root = _FakeFolder(name="Mailbox", items=(), folders=(nested,))
+    ns = _FakeNamespace((root,))
+    app = _FakeApp(ns)
+
+    client = LocalOutlookClient(platform_name="Windows", outlook_app=app)
+    mails = tuple(client.iter_all_mails())
+
+    assert len(mails) == 1
+    assert mails[0].sender == "Alice Chen <alice@example.com>"
+    assert not mails[0].sender.startswith("/O=")
+
+
+def test_local_outlook_client_resolves_exchange_sender_smtp_from_property_accessor():
+    mail = _FakeMailItem(
+        entry_id="m3",
+        subject="Topic",
+        sender="/O=EXCHANGELABS/OU=EXCHANGE ADMINISTRATIVE GROUP/CN=RECIPIENTS/CN=ABC",
+        to="b@example.com",
+        ts=1_700_000_000,
+        sender_name="Bob",
+        sender_obj=_FakeSender(should_raise=True),
+        property_accessor=_FakePropertyAccessor(value="bob@example.com"),
+    )
+    nested = _FakeFolder(name="Nested", items=(mail,), folders=())
+    root = _FakeFolder(name="Mailbox", items=(), folders=(nested,))
+    ns = _FakeNamespace((root,))
+    app = _FakeApp(ns)
+
+    client = LocalOutlookClient(platform_name="Windows", outlook_app=app)
+    mails = tuple(client.iter_all_mails())
+
+    assert len(mails) == 1
+    assert mails[0].sender == "Bob <bob@example.com>"
 
 
 def test_local_outlook_client_filters_selected_folders():
