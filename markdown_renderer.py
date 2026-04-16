@@ -320,19 +320,25 @@ def render_group_markdown(
 
     for idx, mail in enumerate(ordered, start=1):
         recipients = ", ".join(mail.recipients)
+        cc_recipients = ", ".join(mail.cc_recipients)
         links = links_by_message_id.get(mail.message_id, ())
         attachment_count = len(links) if links else len(mail.attachments)
-        lines.extend(
-            [
-                f"## Mail {idx}",
-                f"- Message-ID: {mail.message_id}",
-                f"- Subject: {mail.subject}",
-                f"- From: {mail.sender}",
-                f"- To: {recipients}",
-                f"- Date: {_format_ts(mail.sent_ts, timezone_mode=timezone_mode)}",
-                f"- Attachment count: {attachment_count}",
-            ]
-        )
+        header_lines = [
+            f"## Mail {idx}",
+            f"- Message-ID: {mail.message_id}",
+            f"- Subject: {mail.subject}",
+            f"- From: {mail.sender}",
+            f"- To: {recipients}",
+        ]
+        if cc_recipients:
+            header_lines = [*header_lines, f"- Cc: {cc_recipients}"]
+        header_lines = [
+            *header_lines,
+            f"- Date: {_format_ts(mail.sent_ts, timezone_mode=timezone_mode)}",
+            f"- Attachment count: {attachment_count}",
+        ]
+        lines.extend(header_lines)
+
 
         lines.extend(_attachment_lines(mail, links))
         current_message_id = _normalize_message_id(mail.message_id)

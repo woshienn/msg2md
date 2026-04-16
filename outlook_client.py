@@ -197,11 +197,10 @@ class LocalOutlookClient:
         subject = str(getattr(item, "Subject", "") or "").strip() or "(no subject)"
         sender = str(getattr(item, "SenderEmailAddress", "") or "").strip() or "unknown"
         recipients_raw = str(getattr(item, "To", "") or "")
-        recipients = tuple(
-            token.strip()
-            for token in recipients_raw.replace(",", ";").split(";")
-            if token.strip()
-        )
+        recipients = self._split_recipients(recipients_raw)
+        cc_raw = str(getattr(item, "CC", "") or "")
+        cc_recipients = self._split_recipients(cc_raw)
+
 
         sent_on = getattr(item, "SentOn", None)
         sent_ts = self._to_unix_timestamp(sent_on)
@@ -215,6 +214,7 @@ class LocalOutlookClient:
             sender=sender,
             recipients=recipients,
             sent_ts=sent_ts,
+            cc_recipients=cc_recipients,
             attachments=attachments,
             body_text=body_text,
             body_html=body_html,
@@ -226,6 +226,10 @@ class LocalOutlookClient:
         if isinstance(sent_on, datetime):
             return int(sent_on.timestamp())
         return 0
+
+    def _split_recipients(self, raw: str) -> Tuple[str, ...]:
+        normalized = raw.replace("；", ";").replace(",", ";")
+        return tuple(token.strip() for token in normalized.split(";") if token.strip())
 
     def _extract_attachment_meta(self, item: Any) -> Tuple[AttachmentMeta, ...]:
         try:

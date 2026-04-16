@@ -10,6 +10,7 @@ def _mail(
     sender: str,
     recipients: tuple[str, ...],
     ts: int,
+    cc_recipients: tuple[str, ...] = (),
     attachments: tuple[AttachmentMeta, ...] = (),
     body_text: str = "",
     body_html: str = "",
@@ -20,6 +21,7 @@ def _mail(
         sender=sender,
         recipients=recipients,
         sent_ts=ts,
+        cc_recipients=cc_recipients,
         attachments=attachments,
         body_text=body_text,
         body_html=body_html,
@@ -79,6 +81,28 @@ def test_render_group_markdown_includes_mail_fields_utc():
     assert "- From: a@example.com" in content
     assert "- To: b@example.com, c@example.com" in content
     assert f"- Date: {iso}" in content
+    assert "- Cc:" not in content
+
+
+def test_render_group_markdown_includes_cc_when_present():
+    group = GroupedMail(
+        group_key="topic__part1",
+        subject="Topic",
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                cc_recipients=("cc1@example.com", "cc2@example.com"),
+            ),
+        ),
+    )
+
+    content = render_group_markdown(group)
+
+    assert "- Cc: cc1@example.com, cc2@example.com" in content
 
 
 def test_render_group_markdown_includes_attachment_metadata():

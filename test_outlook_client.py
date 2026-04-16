@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,7 @@ class _FakeMailItem:
         sender: str,
         to: str,
         ts: int,
+        cc: str = "",
         body: str = "",
         html_body: str = "",
     ):
@@ -22,6 +24,7 @@ class _FakeMailItem:
         self.Subject = subject
         self.SenderEmailAddress = sender
         self.To = to
+        self.CC = cc
         self.SentOn = ts
         self.Body = body
         self.HTMLBody = html_body
@@ -143,6 +146,7 @@ def test_local_outlook_client_yields_maillike_from_nested_folders():
         sender="a@example.com",
         to="b@example.com; c@example.com",
         ts=1_700_000_000,
+        cc="d@example.com, e@example.com； f@example.com",
     )
     nested = _FakeFolder(name="Nested", items=(mail,), folders=())
     root = _FakeFolder(name="Mailbox", items=(), folders=(nested,))
@@ -157,6 +161,7 @@ def test_local_outlook_client_yields_maillike_from_nested_folders():
     assert mails[0].subject == "Topic"
     assert mails[0].sender == "a@example.com"
     assert mails[0].recipients == ("b@example.com", "c@example.com")
+    assert mails[0].cc_recipients == ("d@example.com", "e@example.com", "f@example.com")
     assert mails[0].sent_ts == 1_700_000_000
 
 
@@ -282,6 +287,7 @@ def test_local_outlook_client_accepts_root_prefixed_selector():
     assert mails[0].message_id == "archive-1"
 
 
+
 def test_local_outlook_client_extracts_text_and_html_body():
     mail = _FakeMailItem(
         entry_id="m1",
@@ -302,6 +308,49 @@ def test_local_outlook_client_extracts_text_and_html_body():
 
     assert mails[0].body_text == "plain body"
     assert mails[0].body_html == "<p>html body</p>"
+
+
+def test_local_outlook_client_converts_datetime_sent_on_to_unix_timestamp():
+    sent_on = datetime(2026, 4, 16, 12, 0, tzinfo=timezone.utc)
+    mail = _FakeMailItem(
+        entry_id="m1",
+        subject="Topic",
+        sender="a@example.com",
+        to="b@example.com",
+        ts=0,
+    )
+    mail.SentOn = sent_on
+    nested = _FakeFolder(name="Nested", items=(mail,), folders=())
+    root = _FakeFolder(name="Mailbox", items=(), folders=(nested,))
+    ns = _FakeNamespace((root,))
+    app = _FakeApp(ns)
+
+    client = LocalOutlookClient(platform_name="Windows", outlook_app=app)
+    mails = tuple(client.iter_all_mails())
+
+    assert len(mails) == 1
+    assert mails[0].sent_ts == int(sent_on.timestamp())
+
+
+def test_local_outlook_client_falls_back_to_zero_for_unsupported_sent_on_type():
+    mail = _FakeMailItem(
+        entry_id="m1",
+        subject="Topic",
+        sender="a@example.com",
+        to="b@example.com",
+        ts=0,
+    )
+    mail.SentOn = object()
+    nested = _FakeFolder(name="Nested", items=(mail,), folders=())
+    root = _FakeFolder(name="Mailbox", items=(), folders=(nested,))
+    ns = _FakeNamespace((root,))
+    app = _FakeApp(ns)
+
+    client = LocalOutlookClient(platform_name="Windows", outlook_app=app)
+    mails = tuple(client.iter_all_mails())
+
+    assert len(mails) == 1
+    assert mails[0].sent_ts == 0
 
 
 def test_local_outlook_client_handles_attachment_property_errors_in_metadata():

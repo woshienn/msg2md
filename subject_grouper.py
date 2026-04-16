@@ -23,6 +23,7 @@ class MailLike:
     sender: str
     recipients: Tuple[str, ...]
     sent_ts: int
+    cc_recipients: Tuple[str, ...] = ()
     attachments: Tuple[AttachmentMeta, ...] = ()
     body_text: str = ""
     body_html: str = ""

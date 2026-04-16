@@ -13,6 +13,7 @@ def _mail(
     sender: str,
     recipients: tuple[str, ...],
     ts: int,
+    cc_recipients: tuple[str, ...] = (),
     attachments: tuple[AttachmentMeta, ...] = (),
     body_text: str = "",
     body_html: str = "",
@@ -23,6 +24,7 @@ def _mail(
         sender=sender,
         recipients=recipients,
         sent_ts=ts,
+        cc_recipients=cc_recipients,
         attachments=attachments,
         body_text=body_text,
         body_html=body_html,
@@ -70,7 +72,14 @@ def test_export_all_writes_grouped_markdown(tmp_path: Path):
     index_path = tmp_path / "state" / "attachment-index.json"
     source = FakeMailSource(
         mails=(
-            _mail("1", "Design Review", "a@example.com", ("b@example.com",), 1_700_000_000),
+            _mail(
+                "1",
+                "Design Review",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                cc_recipients=("cc@example.com",),
+            ),
             _mail("2", "RE: Design Review", "b@example.com", ("a@example.com",), 1_700_000_100),
         )
     )
@@ -96,6 +105,7 @@ def test_export_all_writes_grouped_markdown(tmp_path: Path):
     assert "- Mail count: 2" in content
     assert "- Message-ID: 1" in content
     assert "- Message-ID: 2" in content
+    assert "- Cc: cc@example.com" in content
 
 
 def test_export_all_merges_re_fw_and_external_into_one_subject_folder(tmp_path: Path):
