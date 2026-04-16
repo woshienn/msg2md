@@ -36,7 +36,7 @@ _REPLY_HEADER_FIELD_RE = re.compile(
     re.IGNORECASE,
 )
 _REPLY_DATE_FIELD_RE = re.compile(r"^(sent|date|发送时间|日期)\s*[:：]\s*", re.IGNORECASE)
-_EMBEDDED_MESSAGE_ID_RE = re.compile(r"^\s*message-id\s*[:：]\s*<?([^>\s]+)>?\s*$", re.IGNORECASE)
+_MESSAGE_ID_LINE_RE = re.compile(r"^\s*message-id\s*[:：]\s*<?([^>\s]+)>?\s*$", re.IGNORECASE)
 _LOOSE_HISTORY_START_RE = re.compile(r"^(from|收件人)\s*[:：]\s*", re.IGNORECASE)
 _MIN_NON_EMPTY_LINES_FOR_TRIM = 1
 _MIN_REMAINING_NON_EMPTY_LINES = 1
@@ -68,45 +68,93 @@ def _normalize_for_comparison(text: str) -> str:
     return normalized.strip()
 
 
+def _message_id_display(message_id: str) -> str:
+    normalized = _normalize_message_id(message_id)
+    if not normalized:
+        return message_id.strip()
+    return f"<{normalized}>"
+
+
+def _message_id_in_line(line: str) -> str | None:
+    matched = _MESSAGE_ID_LINE_RE.search(line)
+    if not matched:
+        return None
+    return _normalize_message_id(matched.group(1))
+
+
 def _find_duplicate_content_start(body: str, seen_bodies: set[str]) -> int | None:
     lines = body.splitlines()
     if not lines:
         return None
 
+    best_idx: int | None = None
+    best_length = 0
+
     for start_idx in range(len(lines)):
         remaining = "\n".join(lines[start_idx:])
         normalized_remaining = _normalize_for_comparison(remaining)
 
-        if not normalized_remaining:
+        if not normalized_remaining or len(normalized_remaining) <= 50:
             continue
 
         for seen in seen_bodies:
             normalized_seen = _normalize_for_comparison(seen)
-            if not normalized_seen:
+            if not normalized_seen or len(normalized_seen) <= 50:
                 continue
 
-            if normalized_remaining in normalized_seen or normalized_seen in normalized_remaining:
-                if len(normalized_remaining) > 50:
-                    return start_idx
+            if normalized_seen not in normalized_remaining:
+                continue
 
-    return None
+            candidate_length = len(normalized_seen)
+            if candidate_length > best_length:
+                best_idx = start_idx
+                best_length = candidate_length
+
+    return best_idx
 
 
-def _strip_duplicate_content(body: str, seen_bodies: set[str]) -> str:
+def _strip_duplicate_content(
+    body: str,
+    seen_bodies: set[str],
+    current_message_id: str,
+    other_message_ids: set[str],
+) -> str:
     if not body or not seen_bodies:
         return body
 
-    cutoff = _find_duplicate_content_start(body, seen_bodies)
-    if cutoff is None:
-        return body
-
     lines = body.splitlines()
-    prefix = lines[:cutoff]
+    message_id_to_keep: str | None = None
 
-    if len([line for line in prefix if line.strip()]) < 1:
-        return body
+    for start_idx in range(len(lines)):
+        remaining = "\n".join(lines[start_idx:])
+        normalized_remaining = _normalize_for_comparison(remaining)
+        if not normalized_remaining or len(normalized_remaining) <= 50:
+            continue
 
-    return "\n".join(prefix).strip()
+        matched_message_id = _message_id_in_line(lines[start_idx])
+        if matched_message_id:
+            message_id_to_keep = matched_message_id
+
+        for seen in seen_bodies:
+            normalized_seen = _normalize_for_comparison(seen)
+            if not normalized_seen or len(normalized_seen) <= 50:
+                continue
+            if normalized_seen not in normalized_remaining:
+                continue
+
+            prefix = lines[:start_idx]
+            if len([line for line in prefix if line.strip()]) < 1:
+                return body
+
+            if message_id_to_keep and message_id_to_keep != current_message_id:
+                prefix = [*prefix, f"Message-ID: {_message_id_display(message_id_to_keep)}"]
+            elif current_message_id and other_message_ids:
+                history_message_id = next(iter(sorted(other_message_ids)))
+                prefix = [*prefix, f"Message-ID: {_message_id_display(history_message_id)}"]
+
+            return "\n".join(prefix).strip()
+
+    return body
 
 
 def _non_empty_line_count(lines: list[str]) -> int:
@@ -133,7 +181,7 @@ def _normalize_message_id(message_id: str) -> str:
 
 
 def _embedded_message_id_from_line(line: str) -> str | None:
-    matched = _EMBEDDED_MESSAGE_ID_RE.match(_strip_quote_marker(line).strip())
+    matched = _MESSAGE_ID_LINE_RE.match(_strip_quote_marker(line).strip())
     if not matched:
         return None
     return _normalize_message_id(matched.group(1))
@@ -265,7 +313,12 @@ def _render_body(mail: MailLike, seen_bodies: set[str], other_message_ids: set[s
     if not chosen_body:
         return (["### Body", "(empty)"], "")
 
-    trimmed_duplicate = _strip_duplicate_content(chosen_body, seen_bodies)
+    trimmed_duplicate = _strip_duplicate_content(
+        chosen_body,
+        seen_bodies,
+        _normalize_message_id(mail.message_id),
+        other_message_ids,
+    )
 
     if not trimmed_duplicate:
         return (["### Body", "(empty)"], chosen_body)

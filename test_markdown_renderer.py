@@ -439,31 +439,69 @@ def test_render_group_markdown_strips_on_single_chinese_recipient_marker_line():
     assert "历史内容" in content
 
 
-def test_render_group_markdown_does_not_over_strip_mid_body_from_line():
+def test_render_group_markdown_inserts_message_id_at_duplicate_history_split():
     group = GroupedMail(
-        group_key="topic__part1",
+        group_key="topic",
         subject="Topic",
         mails=(
             _mail(
-                "1",
+                "3@example.com",
+                "FWD: Topic",
+                "c@example.com",
+                ("d@example.com",),
+                1_700_000_200,
+                body_text=(
+                    "Forwarding this thread\nPlease review\n\n"
+                    "-----Original Message-----\n"
+                    "Message-ID: <2@example.com>\n"
+                    "From: b@example.com\n"
+                    "Sent: Tuesday\n"
+                    "Follow-up update\n"
+                    "Merged to master\n\n"
+                    "-----Original Message-----\n"
+                    "Message-ID: <1@example.com>\n"
+                    "From: a@example.com\n"
+                    "Sent: Monday\n"
+                    "Initial decision\n"
+                    "Keep option A\n\n"
+                    "Extra trailing note"
+                ),
+            ),
+            _mail(
+                "2@example.com",
+                "RE: Topic",
+                "b@example.com",
+                ("a@example.com",),
+                1_700_000_100,
+                body_text=(
+                    "Follow-up update\nMerged to master\n\n"
+                    "-----Original Message-----\n"
+                    "Message-ID: <1@example.com>\n"
+                    "From: a@example.com\n"
+                    "Sent: Monday\n"
+                    "Initial decision\n"
+                    "Keep option A"
+                ),
+            ),
+            _mail(
+                "1@example.com",
                 "Topic",
                 "a@example.com",
                 ("b@example.com",),
                 1_700_000_000,
-                body_text=(
-                    "Summary line\n"
-                    "From: finance team\n"
-                    "Budget increased by 8%."
-                ),
+                body_text="Initial decision\nKeep option A",
             ),
         ),
     )
 
     content = render_group_markdown(group)
 
-    assert "Summary line" in content
-    assert "From: finance team" in content
-    assert "Budget increased by 8%." in content
+    assert "Forwarding this thread" in content
+    assert "Please review" in content
+    assert "Extra trailing note" in content
+    assert "Message-ID: <2@example.com>" in content
+    assert content.count("Initial decision") == 3
+    assert content.count("Keep option A") == 3
 
 
 def test_render_group_markdown_strips_chinese_on_wrote_pattern():
