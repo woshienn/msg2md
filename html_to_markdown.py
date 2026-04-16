@@ -17,6 +17,7 @@ class _SimpleHtmlToMarkdownParser(HTMLParser):
         self._current_cell: list[str] | None = None
 
         self._ignored_tag_depth = 0
+        self._in_outlook_separator_div = False
 
     def _append_text(self, value: str) -> None:
         if self._current_cell is not None:
@@ -42,6 +43,18 @@ class _SimpleHtmlToMarkdownParser(HTMLParser):
             self._ignored_tag_depth += 1
             return
         if self._ignored_tag_depth > 0:
+            return
+
+        if lowered == "div":
+            style = ""
+            for key, value in attrs:
+                if key.lower() == "style" and value:
+                    style = value.lower()
+                    break
+            if "border-top" in style and ("solid" in style or "#e1e1e1" in style):
+                self._in_outlook_separator_div = True
+                if self._parts and not self._parts[-1].endswith("\n"):
+                    self._parts.append("\n")
             return
 
         if lowered == "table":
@@ -85,6 +98,11 @@ class _SimpleHtmlToMarkdownParser(HTMLParser):
                 self._ignored_tag_depth -= 1
             return
         if self._ignored_tag_depth > 0:
+            return
+
+        if lowered == "div":
+            if self._in_outlook_separator_div:
+                self._in_outlook_separator_div = False
             return
 
         if lowered == "p":

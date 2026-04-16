@@ -192,7 +192,7 @@ def _reply_header_block_start(lines: list[str]) -> int | None:
             if re.match(r"^(to|subject|收件人|主题)\s*[:：]\s*", probe_content, re.IGNORECASE):
                 has_recipient_or_subject = True
 
-        if matched >= 3 and has_date_field and has_sender_field and has_recipient_or_subject:
+        if matched >= 2 and has_sender_field and (has_date_field or has_recipient_or_subject):
             return idx
 
     return None

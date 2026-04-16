@@ -350,6 +350,39 @@ def test_render_group_markdown_strips_quoted_history_in_html_converted_body():
     assert "> Sent:" not in content
 
 
+def test_render_group_markdown_strips_outlook_html_reply_separator():
+    group = GroupedMail(
+        group_key="topic__part1",
+        subject="Topic",
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                body_text="",
+                body_html=(
+                    "<p>Latest update</p>"
+                    "<p>Please proceed</p>"
+                    "<div style='border:none;border-top:solid #E1E1E1 1.0pt;padding:3.0pt 0in 0in 0in'>"
+                    "<p><b>From:</b> alice@example.com</p>"
+                    "<p><b>Sent:</b> Monday</p>"
+                    "<p>Old content</p>"
+                    "</div>"
+                ),
+            ),
+        ),
+    )
+
+    content = render_group_markdown(group)
+
+    assert "Latest update" in content
+    assert "Please proceed" in content
+    assert "From: alice@example.com" not in content
+    assert "Old content" not in content
+
+
 def test_render_group_markdown_strips_on_single_from_marker_line():
     group = GroupedMail(
         group_key="topic__part1",
