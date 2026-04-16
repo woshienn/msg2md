@@ -265,8 +265,7 @@ def _render_body(mail: MailLike, seen_bodies: set[str], other_message_ids: set[s
     if not chosen_body:
         return (["### Body", "(empty)"], "")
 
-    trimmed_reply = _strip_reply_history(chosen_body, other_message_ids)
-    trimmed_duplicate = _strip_duplicate_content(trimmed_reply, seen_bodies)
+    trimmed_duplicate = _strip_duplicate_content(chosen_body, seen_bodies)
 
     if not trimmed_duplicate:
         return (["### Body", "(empty)"], chosen_body)

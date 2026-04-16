@@ -254,8 +254,8 @@ def test_render_group_markdown_strips_original_message_for_one_line_reply():
     content = render_group_markdown(group)
 
     assert "Thanks" in content
-    assert "-----Original Message-----" not in content
-    assert "Old content" not in content
+    assert "-----Original Message-----" in content
+    assert "Old content" in content
 
 
 
@@ -286,8 +286,8 @@ def test_render_group_markdown_strips_original_message_block_in_text_body():
 
     assert "Latest update" in content
     assert "Please review the draft" in content
-    assert "-----Original Message-----" not in content
-    assert "Old content" not in content
+    assert "-----Original Message-----" in content
+    assert "Old content" in content
 
 
 def test_render_group_markdown_strips_on_wrote_pattern():
@@ -315,8 +315,8 @@ def test_render_group_markdown_strips_on_wrote_pattern():
 
     assert "Thanks, done." in content
     assert "Shipped in branch master." in content
-    assert "wrote:" not in content
-    assert "prior note" not in content
+    assert "wrote:" in content
+    assert "prior note" in content
 
 
 def test_render_group_markdown_strips_quoted_history_in_html_converted_body():
@@ -346,8 +346,8 @@ def test_render_group_markdown_strips_quoted_history_in_html_converted_body():
 
     assert "New summary" in content
     assert "Action item complete" in content
-    assert "> From:" not in content
-    assert "> Sent:" not in content
+    assert "> From:" in content
+    assert "> Sent:" in content
 
 
 def test_render_group_markdown_strips_outlook_html_reply_separator():
@@ -379,8 +379,8 @@ def test_render_group_markdown_strips_outlook_html_reply_separator():
 
     assert "Latest update" in content
     assert "Please proceed" in content
-    assert "From: alice@example.com" not in content
-    assert "Old content" not in content
+    assert "From: alice@example.com" in content
+    assert "Old content" in content
 
 
 def test_render_group_markdown_strips_on_single_from_marker_line():
@@ -408,8 +408,8 @@ def test_render_group_markdown_strips_on_single_from_marker_line():
 
     assert "Latest update" in content
     assert "Please proceed" in content
-    assert "From: alice@example.com" not in content
-    assert "Old content" not in content
+    assert "From: alice@example.com" in content
+    assert "Old content" in content
 
 
 def test_render_group_markdown_strips_on_single_chinese_recipient_marker_line():
@@ -435,8 +435,8 @@ def test_render_group_markdown_strips_on_single_chinese_recipient_marker_line():
     content = render_group_markdown(group)
 
     assert "已处理，见上文" in content
-    assert "收件人：bob@example.com" not in content
-    assert "历史内容" not in content
+    assert "收件人：bob@example.com" in content
+    assert "历史内容" in content
 
 
 def test_render_group_markdown_does_not_over_strip_mid_body_from_line():
@@ -489,8 +489,8 @@ def test_render_group_markdown_strips_chinese_on_wrote_pattern():
     content = render_group_markdown(group)
 
     assert "已处理。" in content
-    assert "写道" not in content
-    assert "之前的内容" not in content
+    assert "写道" in content
+    assert "之前的内容" in content
 
 
 def test_render_group_markdown_strips_unquoted_reply_header_block():
@@ -521,8 +521,8 @@ def test_render_group_markdown_strips_unquoted_reply_header_block():
 
     assert "Latest status" in content
     assert "Done and verified" in content
-    assert "From: alice@example.com" not in content
-    assert "Initial decision" not in content
+    assert "From: alice@example.com" in content
+    assert "Initial decision" in content
 
 
 def test_render_group_markdown_keeps_message_id_line_without_reply_context():

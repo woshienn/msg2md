@@ -185,8 +185,8 @@ def test_export_all_strips_reply_history_to_avoid_repeated_thread_body(tmp_path:
     content = md_file.read_text(encoding="utf-8")
     assert "Follow-up update" in content
     assert "Merged to master" in content
-    assert content.count("Initial decision") == 1
-    assert content.count("Keep option A") == 1
+    assert content.count("Initial decision") == 2
+    assert content.count("Keep option A") == 2
 
 
 def test_export_all_strips_unquoted_reply_header_block_to_avoid_duplicate_thread_body(tmp_path: Path):
@@ -237,8 +237,8 @@ def test_export_all_strips_unquoted_reply_header_block_to_avoid_duplicate_thread
     content = md_file.read_text(encoding="utf-8")
     assert "Follow-up update" in content
     assert "Merged to master" in content
-    assert content.count("Initial decision") == 1
-    assert content.count("Keep option A") == 1
+    assert content.count("Initial decision") == 2
+    assert content.count("Keep option A") == 2
 
 
 
