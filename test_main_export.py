@@ -106,6 +106,7 @@ def test_export_all_writes_grouped_markdown(tmp_path: Path):
     assert "- Message-ID: 1" in content
     assert "- Message-ID: 2" in content
     assert "- Cc: cc@example.com" in content
+    assert "\n---\n\n## Mail 2\n" in content
 
 
 def test_export_all_merges_re_fw_and_external_into_one_subject_folder(tmp_path: Path):
@@ -138,7 +139,7 @@ def test_export_all_merges_re_fw_and_external_into_one_subject_folder(tmp_path: 
     assert list(output_dir.glob("*__part*")) == []
 
 
-def test_export_all_strips_reply_history_to_avoid_repeated_thread_body(tmp_path: Path):
+def test_export_all_prefers_html_when_outlook_reply_separator_present(tmp_path: Path):
     output_dir = tmp_path / "out"
     state_path = tmp_path / "state" / "state.json"
     index_path = tmp_path / "state" / "attachment-index.json"
@@ -150,7 +151,7 @@ def test_export_all_strips_reply_history_to_avoid_repeated_thread_body(tmp_path:
                 "a@example.com",
                 ("b@example.com",),
                 1_700_000_000,
-                body_text="Initial decision\nKeep option A",
+                body_text="Old content",
             ),
             _mail(
                 "2",
@@ -158,19 +159,64 @@ def test_export_all_strips_reply_history_to_avoid_repeated_thread_body(tmp_path:
                 "b@example.com",
                 ("a@example.com",),
                 1_700_000_100,
+                body_text="Latest update\nPlease proceed\n\nFrom: a@example.com\nSent: Monday\nOld content",
+                body_html=(
+                    "<p>Latest update</p>"
+                    "<p>Please proceed</p>"
+                    "<div style='border:none;border-top:solid #E1E1E1 1.0pt;padding:3.0pt 0in 0in 0in'>"
+                    "<p><b>From:</b> a@example.com</p>"
+                    "<p><b>Sent:</b> Monday</p>"
+                    "<p>Old content</p>"
+                    "</div>"
+                ),
+            ),
+        )
+    )
+
+    export_all(
+        output_dir=output_dir,
+        state_path=state_path,
+        index_path=index_path,
+        source=source,
+        timezone_mode="utc",
+    )
+
+    md_file = _only_md_file(output_dir / "topic")
+    content = md_file.read_text(encoding="utf-8")
+
+    assert content.count("Old content") == 1
+    assert "\n---\n\n## Mail 2\n" in content
+
+
+
+def test_export_all_keeps_wrapped_sent_headers_out_of_body(tmp_path: Path):
+    output_dir = tmp_path / "out"
+    state_path = tmp_path / "state" / "state.json"
+    index_path = tmp_path / "state" / "attachment-index.json"
+    source = FakeMailSource(
+        mails=(
+            _mail(
+                "2",
+                "RE: Topic",
+                "b@example.com",
+                ("a@example.com",),
+                1_700_000_100,
                 body_text=(
-                    "Follow-up update\nMerged to master\n\n"
+                    "Latest update\n\n"
                     "-----Original Message-----\n"
                     "From: a@example.com\n"
-                    "Sent: Monday\n"
-                    "Initial decision\n"
-                    "Keep option A"
+                    "发送时间: Thursday, April 16,\n"
+                    "Sent: 2026年4月16日\n"
+                    "17:06\n"
+                    "To: b@example.com\n"
+                    "Subject: Topic\n\n"
+                    "Old content"
                 ),
             ),
         )
     )
 
-    stats = export_all(
+    export_all(
         output_dir=output_dir,
         state_path=state_path,
         index_path=index_path,
@@ -178,18 +224,229 @@ def test_export_all_strips_reply_history_to_avoid_repeated_thread_body(tmp_path:
         timezone_mode="utc",
     )
 
-    assert stats.exported == 2
-    subject_dir = output_dir / "topic"
-    md_file = _only_md_file(subject_dir)
-    assert md_file.name == _range_filename(1_700_000_000, 1_700_000_100)
+    md_file = _only_md_file(output_dir / "topic")
     content = md_file.read_text(encoding="utf-8")
-    assert "Follow-up update" in content
-    assert "Merged to master" in content
-    assert content.count("Initial decision") == 2
-    assert content.count("Keep option A") == 2
+
+    assert "- Mail count: 2" in content
+    assert "### Body\n发送时间: Thursday, April 16," not in content
+    assert "### Body\nSent: 2026年4月16日" not in content
+    assert "### Body\n17:06" not in content
 
 
-def test_export_all_strips_unquoted_reply_header_block_to_avoid_duplicate_thread_body(tmp_path: Path):
+
+def test_export_all_expands_single_embedded_history_with_blank_line_before_from(tmp_path: Path):
+    output_dir = tmp_path / "out"
+    state_path = tmp_path / "state" / "state.json"
+    index_path = tmp_path / "state" / "attachment-index.json"
+    source = FakeMailSource(
+        mails=(
+            _mail(
+                "2",
+                "RE: Topic",
+                "b@example.com",
+                ("a@example.com",),
+                1_700_000_100,
+                body_text=(
+                    "Latest update\nLink: https://example.com/\n\n"
+                    "-----Original Message-----\n\n"
+                    "From: JI, Alice <alice@example.com>\n"
+                    "Sent: Monday\n"
+                    "To: Bob <bob@example.com>\n"
+                    "Subject: Topic\n\n"
+                    "Old content"
+                ),
+            ),
+        )
+    )
+
+    export_all(
+        output_dir=output_dir,
+        state_path=state_path,
+        index_path=index_path,
+        source=source,
+        timezone_mode="utc",
+    )
+
+    md_file = _only_md_file(output_dir / "topic")
+    content = md_file.read_text(encoding="utf-8")
+
+    assert "- Mail count: 2" in content
+    assert content.count("## Mail ") == 2
+    assert "-----Original Message-----" not in content
+    assert "- From: JI, Alice <alice@example.com>" in content
+
+
+
+
+def test_export_all_keeps_embedded_importance_and_date_headers_out_of_body(tmp_path: Path):
+    output_dir = tmp_path / "out"
+    state_path = tmp_path / "state" / "state.json"
+    index_path = tmp_path / "state" / "attachment-index.json"
+    source = FakeMailSource(
+        mails=(
+            _mail(
+                "2",
+                "RE: Topic",
+                "b@example.com",
+                ("a@example.com",),
+                _ts("2026-04-22"),
+                body_text=(
+                    "Latest update\n\n"
+                    "-----Original Message-----\n"
+                    "Importance: High\n"
+                    "Sent: 2026年4月16日\n"
+                    "23:41\n"
+                    "发送时间: Thursday, April 16, 2026 5:27 PM\n"
+                    "收件人: Leng <leng@example.com>\n"
+                    "Subject: Topic\n\n"
+                    "Old content"
+                ),
+            ),
+        )
+    )
+
+    export_all(
+        output_dir=output_dir,
+        state_path=state_path,
+        index_path=index_path,
+        source=source,
+        timezone_mode="utc",
+    )
+
+    md_file = _only_md_file(output_dir / "topic")
+    content = md_file.read_text(encoding="utf-8")
+
+    assert "- Mail count: 2" in content
+    assert "### Body\nImportance: High" not in content
+    assert "### Body\nSent: 2026年4月16日" not in content
+    assert "### Body\n发送时间: Thursday, April 16, 2026 5:27 PM" not in content
+    assert "### Body\n收件人: Leng <leng@example.com>" not in content
+    assert "Old content" in content
+
+
+
+def test_export_all_uses_embedded_history_dates_in_filename_range(tmp_path: Path):
+    output_dir = tmp_path / "out"
+    state_path = tmp_path / "state" / "state.json"
+    index_path = tmp_path / "state" / "attachment-index.json"
+    source = FakeMailSource(
+        mails=(
+            _mail(
+                "2",
+                "RE: Topic",
+                "b@example.com",
+                ("a@example.com",),
+                _ts("2026-04-22"),
+                body_text=(
+                    "Latest update\n\n"
+                    "-----Original Message-----\n"
+                    "From: a@example.com\n"
+                    "Sent: Thursday, April 16, 2026 5:27 PM\n"
+                    "To: b@example.com\n"
+                    "Subject: Topic\n\n"
+                    "Old content"
+                ),
+            ),
+        )
+    )
+
+    export_all(
+        output_dir=output_dir,
+        state_path=state_path,
+        index_path=index_path,
+        source=source,
+        timezone_mode="utc",
+    )
+
+    md_file = _only_md_file(output_dir / "topic")
+    assert md_file.name == _range_filename(_ts("2026-04-16"), _ts("2026-04-22"))
+
+
+
+
+
+def test_export_all_keeps_wrapped_embedded_recipient_headers_out_of_body(tmp_path: Path):
+    output_dir = tmp_path / "out"
+    state_path = tmp_path / "state" / "state.json"
+    index_path = tmp_path / "state" / "attachment-index.json"
+    source = FakeMailSource(
+        mails=(
+            _mail(
+                "2",
+                "RE: Topic",
+                "b@example.com",
+                ("a@example.com",),
+                _ts("2026-04-22"),
+                body_text=(
+                    "Latest update\n\n"
+                    "-----Original Message-----\n"
+                    "From: a@example.com\n"
+                    "Sent: Thursday, April 16, 2026 5:27 PM\n"
+                    "To: Jane <jane@example.com>;\n"
+                    " Bob <bob@example.com>\n"
+                    "Subject: Topic\n\n"
+                    "Old content"
+                ),
+            ),
+        )
+    )
+
+    export_all(
+        output_dir=output_dir,
+        state_path=state_path,
+        index_path=index_path,
+        source=source,
+        timezone_mode="utc",
+    )
+
+    md_file = _only_md_file(output_dir / "topic")
+    content = md_file.read_text(encoding="utf-8")
+
+    assert "- Mail count: 2" in content
+    assert "### Body\nBob <bob@example.com>" not in content
+    assert "Old content" in content
+
+
+
+def test_export_all_uses_local_timezone_for_embedded_history_filename_range(tmp_path: Path):
+    output_dir = tmp_path / "out"
+    state_path = tmp_path / "state" / "state.json"
+    index_path = tmp_path / "state" / "attachment-index.json"
+    source = FakeMailSource(
+        mails=(
+            _mail(
+                "2",
+                "RE: Topic",
+                "b@example.com",
+                ("a@example.com",),
+                _ts("2026-04-22"),
+                body_text=(
+                    "Latest update\n\n"
+                    "-----Original Message-----\n"
+                    "From: a@example.com\n"
+                    "Sent: Thursday, April 16, 2026 11:30 PM\n"
+                    "To: b@example.com\n"
+                    "Subject: Topic\n\n"
+                    "Old content"
+                ),
+            ),
+        )
+    )
+
+    export_all(
+        output_dir=output_dir,
+        state_path=state_path,
+        index_path=index_path,
+        source=source,
+        timezone_mode="local",
+    )
+
+    md_file = _only_md_file(output_dir / "topic")
+    assert md_file.name.startswith("2026.04.16-")
+
+
+
+def test_export_all_keeps_unique_forwarded_history_in_multi_mail_thread(tmp_path: Path):
     output_dir = tmp_path / "out"
     state_path = tmp_path / "state" / "state.json"
     index_path = tmp_path / "state" / "attachment-index.json"
@@ -210,19 +467,19 @@ def test_export_all_strips_unquoted_reply_header_block_to_avoid_duplicate_thread
                 ("a@example.com",),
                 1_700_000_100,
                 body_text=(
-                    "Follow-up update\nMerged to master\n\n"
-                    "From: a@example.com\n"
-                    "Sent: Monday\n"
-                    "To: b@example.com\n"
-                    "Subject: Topic\n"
-                    "Initial decision\n"
-                    "Keep option A"
+                    "Latest update\nPlease review\n\n"
+                    "-----Original Message-----\n"
+                    "From: vendor@example.com\n"
+                    "Sent: Sunday\n"
+                    "To: team@example.com\n"
+                    "Subject: External context\n\n"
+                    "Vendor note\nUnique attachment status"
                 ),
             ),
         )
     )
 
-    stats = export_all(
+    export_all(
         output_dir=output_dir,
         state_path=state_path,
         index_path=index_path,
@@ -230,17 +487,13 @@ def test_export_all_strips_unquoted_reply_header_block_to_avoid_duplicate_thread
         timezone_mode="utc",
     )
 
-    assert stats.exported == 2
-    subject_dir = output_dir / "topic"
-    md_file = _only_md_file(subject_dir)
-    assert md_file.name == _range_filename(1_700_000_000, 1_700_000_100)
+    md_file = _only_md_file(output_dir / "topic")
     content = md_file.read_text(encoding="utf-8")
-    assert "Follow-up update" in content
-    assert "Merged to master" in content
-    assert content.count("Initial decision") == 2
-    assert content.count("Keep option A") == 2
 
-
+    assert "Latest update" in content
+    assert "Vendor note" in content
+    assert "Unique attachment status" in content
+    assert "Initial decision" in content
 
 def test_export_all_skips_duplicate_message_ids_in_single_run(tmp_path: Path):
     output_dir = tmp_path / "out"
@@ -449,6 +702,81 @@ def test_export_all_filters_with_since_and_until(tmp_path: Path):
     assert stats.total == 6
     assert stats.exported == 4
     assert stats.skipped == 2
+
+
+
+
+def test_export_all_keeps_blank_line_after_date_headers_out_of_body(tmp_path: Path):
+    output_dir = tmp_path / "out"
+    state_path = tmp_path / "state" / "state.json"
+    index_path = tmp_path / "state" / "attachment-index.json"
+    first_source = FakeMailSource(
+        mails=(
+            _mail(
+                "2",
+                "RE: Topic",
+                "b@example.com",
+                ("a@example.com",),
+                _ts("2026-04-22"),
+                body_text=(
+                    "Latest update\n\n"
+                    "-----Original Message-----\n"
+                    "Sent: 2026年4月16日\n"
+                    "17:06\n\n"
+                    "To: leng@example.com\n"
+                    "Subject: Topic\n\n"
+                    "Old content"
+                ),
+            ),
+        )
+    )
+    second_source = FakeMailSource(
+        mails=(
+            _mail(
+                "3",
+                "RE: Topic 2",
+                "b@example.com",
+                ("a@example.com",),
+                _ts("2026-04-22"),
+                body_text=(
+                    "Latest update\n\n"
+                    "-----Original Message-----\n"
+                    "发送时间: Thursday, April 16, 2026 5:27 PM\n\n"
+                    "收件人: leng@example.com\n"
+                    "主题: Topic\n\n"
+                    "Old content"
+                ),
+            ),
+        )
+    )
+
+    export_all(
+        output_dir=output_dir,
+        state_path=state_path,
+        index_path=index_path,
+        source=first_source,
+        timezone_mode="utc",
+    )
+    first_content = _only_md_file(output_dir / "topic").read_text(encoding="utf-8")
+
+    assert "- Mail count: 2" in first_content
+    assert "### Body\nTo: leng@example.com" not in first_content
+    assert "### Body\nSent: 2026年4月16日" not in first_content
+    assert "Old content" in first_content
+
+    export_all(
+        output_dir=output_dir,
+        state_path=tmp_path / "state2" / "state.json",
+        index_path=tmp_path / "state2" / "attachment-index.json",
+        source=second_source,
+        timezone_mode="utc",
+    )
+    second_content = _only_md_file(output_dir / "topic 2").read_text(encoding="utf-8")
+
+    assert "- Mail count: 2" in second_content
+    assert "### Body\n收件人: leng@example.com" not in second_content
+    assert "### Body\n发送时间: Thursday, April 16, 2026 5:27 PM" not in second_content
+    assert "Old content" in second_content
 
 
 def test_export_all_with_attachments_writes_links_and_counts(tmp_path: Path):

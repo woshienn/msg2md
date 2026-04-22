@@ -33,6 +33,19 @@ def test_state_store_persists_and_reloads(tmp_path: Path):
     assert loaded.is_processed("m2") is True
 
 
+def test_state_store_mark_processed_many_persists_and_reloads(tmp_path: Path):
+    path = tmp_path / "state.json"
+    store = StateStore(path)
+
+    written = store.mark_processed_many((("m1", "topic__part1"), ("m2", "topic__part2"), ("m1", "topic__part1")))
+
+    loaded = StateStore(path)
+
+    assert written == 2
+    assert loaded.is_processed("m1") is True
+    assert loaded.is_processed("m2") is True
+
+
 def test_state_store_writes_valid_json_shape(tmp_path: Path):
     path = tmp_path / "state.json"
     store = StateStore(path)

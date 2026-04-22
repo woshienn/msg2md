@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Mapping
+from typing import Dict, Iterable, Mapping
 
 STATE_VERSION = 1
 
@@ -32,6 +32,23 @@ class StateStore:
         self._state = ExportState(version=STATE_VERSION, processed=next_processed)
         self._save(self._state)
         return True
+
+    def mark_processed_many(self, rows: Iterable[tuple[str, str]]) -> int:
+        next_processed: Dict[str, str] = dict(self._state.processed)
+        written = 0
+
+        for message_id, group_key in rows:
+            if message_id in next_processed:
+                continue
+            next_processed[message_id] = group_key
+            written += 1
+
+        if written == 0:
+            return 0
+
+        self._state = ExportState(version=STATE_VERSION, processed=next_processed)
+        self._save(self._state)
+        return written
 
     def _load(self) -> ExportState:
         if not self._path.exists():

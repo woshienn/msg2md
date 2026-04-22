@@ -2,6 +2,25 @@ from __future__ import annotations
 
 from html import unescape
 from html.parser import HTMLParser
+import re
+
+
+_OUTLOOK_SEPARATOR_DIV_RE = re.compile(
+    r"<div\b[^>]*\bstyle\s*=\s*(['\"])(?P<style>.*?)\1",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _is_outlook_separator_style(style: str) -> bool:
+    lowered_style = style.lower()
+    return "border-top" in lowered_style and ("solid" in lowered_style or "#e1e1e1" in lowered_style)
+
+
+def has_outlook_reply_separator(html: str) -> bool:
+    for matched in _OUTLOOK_SEPARATOR_DIV_RE.finditer(html):
+        if _is_outlook_separator_style(matched.group("style")):
+            return True
+    return False
 
 
 class _SimpleHtmlToMarkdownParser(HTMLParser):
@@ -24,6 +43,16 @@ class _SimpleHtmlToMarkdownParser(HTMLParser):
             self._current_cell.append(value)
             return
         self._parts.append(value)
+
+    def _ensure_blank_line(self) -> None:
+        if not self._parts:
+            return
+        if self._parts[-1].endswith("\n\n"):
+            return
+        if self._parts[-1].endswith("\n"):
+            self._parts[-1] += "\n"
+            return
+        self._parts.append("\n\n")
 
     def _flush_link(self) -> None:
         if self._current_link is None:
@@ -49,12 +78,12 @@ class _SimpleHtmlToMarkdownParser(HTMLParser):
             style = ""
             for key, value in attrs:
                 if key.lower() == "style" and value:
-                    style = value.lower()
+                    style = value
                     break
-            if "border-top" in style and ("solid" in style or "#e1e1e1" in style):
+            if _is_outlook_separator_style(style):
+                self._ensure_blank_line()
+                self._parts.append("-----Original Message-----\n")
                 self._in_outlook_separator_div = True
-                if self._parts and not self._parts[-1].endswith("\n"):
-                    self._parts.append("\n")
             return
 
         if lowered == "table":

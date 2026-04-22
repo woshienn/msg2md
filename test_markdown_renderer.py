@@ -1,7 +1,12 @@
 from datetime import datetime, timezone
 
-from markdown_renderer import GroupedMail, render_group_markdown
+from markdown_renderer import GroupedMail, _parse_recipients, render_group_markdown
 from subject_grouper import AttachmentMeta, MailLike
+
+
+def _ts(day: str) -> int:
+    value = datetime.strptime(day, "%Y-%m-%d")
+    return int(value.replace(tzinfo=timezone.utc).timestamp())
 
 
 def _mail(
@@ -63,6 +68,7 @@ def test_render_group_markdown_orders_by_time_descending():
 
     assert first_pos != -1
     assert newer_id_pos < older_id_pos
+    assert "\n---\n\n## Mail 2\n" in content
 
 
 def test_render_group_markdown_includes_mail_fields_utc():
@@ -128,7 +134,8 @@ def test_render_group_markdown_includes_attachment_metadata():
     content = render_group_markdown(group)
 
     assert "- Attachment count: 2" in content
-    assert "### Attachments" in content
+    assert "\n\n### Attachments\n" in content
+    assert "\n### Body\n" in content
     assert "- a.pdf (1024 bytes)" in content
     assert "- b.png (2048 bytes)" in content
 
@@ -158,7 +165,28 @@ def test_render_group_markdown_includes_attachment_links_when_provided():
     assert "- [a.pdf](topic__part1.attachments/1/a.pdf) (1024 bytes)" in content
 
 
-def test_render_group_markdown_prefers_text_body():
+def test_render_group_markdown_skips_empty_attachment_section():
+    group = GroupedMail(
+        group_key="topic__part1",
+        subject="Topic",
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                body_text="plain body",
+            ),
+        ),
+    )
+
+    content = render_group_markdown(group)
+
+    assert "### Attachments" not in content
+    assert "### Body" in content
+
+
     group = GroupedMail(
         group_key="topic__part1",
         subject="Topic",
@@ -439,7 +467,48 @@ def test_render_group_markdown_strips_on_single_chinese_recipient_marker_line():
     assert "历史内容" in content
 
 
-def test_render_group_markdown_inserts_message_id_at_duplicate_history_split():
+def test_render_group_markdown_prefers_html_when_outlook_reply_separator_present():
+    group = GroupedMail(
+        group_key="topic",
+        subject="Topic",
+        mails=(
+            _mail(
+                "2@example.com",
+                "RE: Topic",
+                "b@example.com",
+                ("a@example.com",),
+                1_700_000_100,
+                body_text="Latest update\nPlease proceed\n\nFrom: a@example.com\nSent: Monday\nOld content",
+                body_html=(
+                    "<p>Latest update</p>"
+                    "<p>Please proceed</p>"
+                    "<div style='border:none;border-top:solid #E1E1E1 1.0pt;padding:3.0pt 0in 0in 0in'>"
+                    "<p><b>From:</b> a@example.com</p>"
+                    "<p><b>Sent:</b> Monday</p>"
+                    "<p>Old content</p>"
+                    "</div>"
+                ),
+            ),
+            _mail(
+                "1@example.com",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                body_text="Old content",
+            ),
+        ),
+    )
+
+    content = render_group_markdown(group)
+
+    assert content.count("Old content") == 1
+    assert "-----Original Message-----" not in content
+    assert "\n---\n\n## Mail 2\n" in content
+
+
+
+def test_render_group_markdown_expands_embedded_outlook_history_into_mail_sections():
     group = GroupedMail(
         group_key="topic",
         subject="Topic",
@@ -456,17 +525,76 @@ def test_render_group_markdown_inserts_message_id_at_duplicate_history_split():
                     "Message-ID: <2@example.com>\n"
                     "From: b@example.com\n"
                     "Sent: Tuesday\n"
-                    "Follow-up update\n"
-                    "Merged to master\n\n"
+                    "To: a@example.com\n"
+                    "Subject: RE: Topic\n\n"
+                    "Follow-up update\nMerged to master\n\n"
                     "-----Original Message-----\n"
                     "Message-ID: <1@example.com>\n"
                     "From: a@example.com\n"
                     "Sent: Monday\n"
-                    "Initial decision\n"
-                    "Keep option A\n\n"
-                    "Extra trailing note"
+                    "To: b@example.com\n"
+                    "Subject: Topic\n\n"
+                    "Initial decision\nKeep option A"
                 ),
             ),
+        ),
+    )
+
+    content = render_group_markdown(group)
+
+    assert "- Mail count: 3" in content
+    assert "## Mail 1" in content
+    assert "## Mail 2" in content
+    assert "## Mail 3" in content
+    assert "Forwarding this thread" in content
+    assert "Follow-up update" in content
+    assert "Initial decision" in content
+    assert content.count("### Body") == 3
+
+
+    group = GroupedMail(
+        group_key="topic",
+        subject="Topic",
+        mails=(
+            _mail(
+                "2@example.com",
+                "RE: Topic",
+                "b@example.com",
+                ("a@example.com",),
+                1_700_000_100,
+                body_html=(
+                    "<p>Latest update</p>"
+                    "<p>Please proceed</p>"
+                    "<div style='border:none;border-top:solid #E1E1E1 1.0pt;padding:3.0pt 0in 0in 0in'>"
+                    "<p><b>From:</b> a@example.com</p>"
+                    "<p><b>Sent:</b> Monday</p>"
+                    "<p>Old content</p>"
+                    "</div>"
+                ),
+            ),
+            _mail(
+                "1@example.com",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                body_text="Old content",
+            ),
+        ),
+    )
+
+    content = render_group_markdown(group)
+
+    assert "Latest update" in content
+    assert "Please proceed" in content
+    assert content.count("Old content") == 1
+    assert "\n---\n\n## Mail 2\n" in content
+
+
+    group = GroupedMail(
+        group_key="topic",
+        subject="Topic",
+        mails=(
             _mail(
                 "2@example.com",
                 "RE: Topic",
@@ -476,7 +604,6 @@ def test_render_group_markdown_inserts_message_id_at_duplicate_history_split():
                 body_text=(
                     "Follow-up update\nMerged to master\n\n"
                     "-----Original Message-----\n"
-                    "Message-ID: <1@example.com>\n"
                     "From: a@example.com\n"
                     "Sent: Monday\n"
                     "Initial decision\n"
@@ -496,12 +623,424 @@ def test_render_group_markdown_inserts_message_id_at_duplicate_history_split():
 
     content = render_group_markdown(group)
 
-    assert "Forwarding this thread" in content
-    assert "Please review" in content
-    assert "Extra trailing note" in content
-    assert "Message-ID: <2@example.com>" in content
-    assert content.count("Initial decision") == 3
-    assert content.count("Keep option A") == 3
+    assert "## Mail 1" in content
+    assert "## Mail 2" in content
+    assert "Follow-up update" in content
+    assert "Merged to master" in content
+    assert content.count("Initial decision") == 1
+    assert content.count("Keep option A") == 1
+    assert "\n---\n\n## Mail 2\n" in content
+
+
+
+
+
+def test_render_group_markdown_keeps_wrapped_sent_headers_out_of_body():
+    group = GroupedMail(
+        group_key="topic",
+        subject="Topic",
+        mails=(
+            _mail(
+                "2@example.com",
+                "RE: Topic",
+                "b@example.com",
+                ("a@example.com",),
+                1_700_000_100,
+                body_text=(
+                    "Latest update\n\n"
+                    "-----Original Message-----\n"
+                    "From: a@example.com\n"
+                    "发送时间: Thursday, April 16,\n"
+                    "Sent: 2026年4月16日\n"
+                    "17:06\n"
+                    "To: b@example.com\n"
+                    "Subject: Topic\n\n"
+                    "Old content"
+                ),
+            ),
+        ),
+    )
+
+    content = render_group_markdown(group)
+
+    assert "- Mail count: 2" in content
+    assert "## Mail 2" in content
+    assert "Old content" in content
+    assert "### Body\n发送时间: Thursday, April 16," not in content
+    assert "### Body\nSent: 2026年4月16日" not in content
+    assert "### Body\n17:06" not in content
+
+
+
+def test_render_group_markdown_expands_single_embedded_history_with_blank_line_before_from():
+    group = GroupedMail(
+        group_key="topic",
+        subject="Topic",
+        mails=(
+            _mail(
+                "2@example.com",
+                "RE: Topic",
+                "b@example.com",
+                ("a@example.com",),
+                1_700_000_100,
+                body_text=(
+                    "Latest update\nLink: https://example.com/\n\n"
+                    "-----Original Message-----\n\n"
+                    "From: JI, Alice <alice@example.com>\n"
+                    "Sent: Monday\n"
+                    "To: Bob <bob@example.com>\n"
+                    "Subject: Topic\n\n"
+                    "Old content"
+                ),
+            ),
+        ),
+    )
+
+    content = render_group_markdown(group)
+
+    assert "- Mail count: 2" in content
+    assert content.count("## Mail ") == 2
+    assert "-----Original Message-----" not in content
+    assert "- From: JI, Alice <alice@example.com>" in content
+    assert "Old content" in content
+
+
+    group = GroupedMail(
+        group_key="topic",
+        subject="Topic",
+        mails=(
+            _mail(
+                "3@example.com",
+                "FWD: Topic",
+                "c@example.com",
+                ("d@example.com",),
+                1_700_000_200,
+                body_text=(
+                    "Forwarding this thread\nPlease review\n\n"
+                    "-----Original Message-----\n"
+                    "From: b@example.com\n"
+                    "Sent: Tuesday\n\n"
+                    "Follow-up update\nMerged to master\n\n"
+                    "-----Original Message-----\n"
+                    "From: a@example.com\n"
+                    "Sent: Monday\n\n"
+                    "Initial decision\nKeep option A"
+                ),
+            ),
+        ),
+    )
+
+    content = render_group_markdown(group)
+
+    assert "- Mail count: 3" in content
+    assert content.count("## Mail ") == 3
+    assert "-----Original Message-----" not in content
+    assert "Follow-up update" in content
+    assert "Initial decision" in content
+
+
+    group = GroupedMail(
+        group_key="topic",
+        subject="Topic",
+        mails=(
+            _mail(
+                "2@example.com",
+                "RE: Topic",
+                "b@example.com",
+                ("a@example.com",),
+                1_700_000_100,
+                body_text=(
+                    "Latest update\n\n"
+                    "-----Original Message-----\n"
+                    "Message-ID: <1@example.com>\n"
+                    "From: a@example.com\n"
+                    "Sent: Monday\n"
+                    "To: b@example.com\n"
+                    "Cc: c@example.com; d@example.com\n"
+                    "Subject: Topic\n\n"
+                    "Old content"
+                ),
+            ),
+        ),
+    )
+
+    content = render_group_markdown(group)
+
+    assert "- Mail count: 2" in content
+    assert "## Mail 2" in content
+    assert "- Message-ID: 1@example.com" in content
+    assert "- Subject: Topic" in content
+    assert "- Cc: c@example.com, d@example.com" in content
+    assert "Cc: c@example.com; d@example.com\nSubject: Topic" not in content
+    assert "Old content" in content
+
+
+    group = GroupedMail(
+        group_key="topic",
+        subject="主题",
+        mails=(
+            _mail(
+                "2@example.com",
+                "转发: 主题",
+                "c@example.com",
+                ("d@example.com",),
+                1_700_000_200,
+                body_text=(
+                    "请查看\n\n"
+                    "-----原始邮件-----\n"
+                    "Message-ID: <1@example.com>\n"
+                    "发件人：a@example.com\n"
+                    "发送时间：Monday\n"
+                    "收件人：b@example.com\n"
+                    "主题：主题\n\n"
+                    "历史内容"
+                ),
+            ),
+        ),
+    )
+
+    content = render_group_markdown(group)
+
+    assert "- Mail count: 2" in content
+    assert "## Mail 2" in content
+    assert "- Message-ID: 1@example.com" in content
+    assert "- Subject: 主题" in content
+    assert "- From: a@example.com" in content
+    assert "- To: b@example.com" in content
+    assert "历史内容" in content
+
+
+
+
+
+
+def test_render_group_markdown_keeps_embedded_importance_and_date_headers_out_of_body():
+    group = GroupedMail(
+        group_key="topic",
+        subject="Topic",
+        mails=(
+            _mail(
+                "2@example.com",
+                "RE: Topic",
+                "b@example.com",
+                ("a@example.com",),
+                _ts("2026-04-22"),
+                body_text=(
+                    "Latest update\n\n"
+                    "-----Original Message-----\n"
+                    "Importance: High\n"
+                    "Sent: 2026年4月16日\n"
+                    "23:41\n"
+                    "发送时间: Thursday, April 16, 2026 5:27 PM\n"
+                    "收件人: Leng <leng@example.com>\n"
+                    "Subject: Topic\n\n"
+                    "Old content"
+                ),
+            ),
+        ),
+    )
+
+    content = render_group_markdown(group, timezone_mode="utc")
+
+    assert "- Mail count: 2" in content
+    assert "## Mail 2" in content
+    assert "### Body\nImportance: High" not in content
+    assert "### Body\nSent: 2026年4月16日" not in content
+    assert "### Body\n发送时间: Thursday, April 16, 2026 5:27 PM" not in content
+    assert "### Body\n收件人: Leng <leng@example.com>" not in content
+    assert "Old content" in content
+
+    group = GroupedMail(
+        group_key="topic",
+        subject="Topic",
+        mails=(
+            _mail(
+                "2@example.com",
+                "RE: Topic",
+                "b@example.com",
+                ("a@example.com",),
+                1_700_000_100,
+                body_text="Latest update only",
+                body_html=(
+                    "<p>Latest update</p>"
+                    "<div style='padding-top:3.0pt;border-top:solid windowtext 1.0pt'>"
+                    "<p><b>From:</b> a@example.com</p>"
+                    "<p><b>Sent:</b> Monday</p>"
+                    "<p><b>To:</b> b@example.com</p>"
+                    "<p><b>Subject:</b> Topic</p>"
+                    "<p>Old content</p>"
+                    "</div>"
+                ),
+            ),
+        ),
+    )
+
+    content = render_group_markdown(group)
+
+    assert "Latest update" in content
+    assert "Old content" in content
+    assert "- Mail count: 2" in content
+    assert content.count("## Mail ") == 2
+    assert "-----Original Message-----" not in content
+
+
+
+def test_render_group_markdown_trims_duplicate_history_when_prior_message_is_html_only():
+    group = GroupedMail(
+        group_key="topic",
+        subject="Topic",
+        mails=(
+            _mail(
+                "2@example.com",
+                "RE: Topic",
+                "b@example.com",
+                ("a@example.com",),
+                1_700_000_100,
+                body_text=(
+                    "Follow-up update\nMerged to master\n\n"
+                    "-----Original Message-----\n"
+                    "From: a@example.com\n"
+                    "Sent: Monday\n"
+                    "Initial decision\n"
+                    "Keep option A"
+                ),
+            ),
+            _mail(
+                "1@example.com",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                body_html="<p>Initial decision</p><p>Keep option A</p>",
+            ),
+        ),
+    )
+
+    content = render_group_markdown(group)
+
+    assert "Follow-up update" in content
+    assert "Merged to master" in content
+    assert content.count("Initial decision") == 1
+    assert content.count("Keep option A") == 1
+
+
+
+
+
+def test_render_group_markdown_keeps_wrapped_embedded_recipient_headers_out_of_body():
+    group = GroupedMail(
+        group_key="topic",
+        subject="Topic",
+        mails=(
+            _mail(
+                "2@example.com",
+                "RE: Topic",
+                "b@example.com",
+                ("a@example.com",),
+                _ts("2026-04-22"),
+                body_text=(
+                    "Latest update\n\n"
+                    "-----Original Message-----\n"
+                    "From: a@example.com\n"
+                    "Sent: Thursday, April 16, 2026 5:27 PM\n"
+                    "To: Jane <jane@example.com>;\n"
+                    " Bob <bob@example.com>\n"
+                    "Subject: Topic\n\n"
+                    "Old content"
+                ),
+            ),
+        ),
+    )
+
+    content = render_group_markdown(group, timezone_mode="utc")
+
+    assert "- Mail count: 2" in content
+    assert "### Body\nBob <bob@example.com>" not in content
+    assert "Old content" in content
+
+
+
+
+
+def test_render_group_markdown_keeps_blank_line_after_date_headers_out_of_body():
+    group = GroupedMail(
+        group_key="topic",
+        subject="Topic",
+        mails=(
+            _mail(
+                "2@example.com",
+                "RE: Topic",
+                "b@example.com",
+                ("a@example.com",),
+                _ts("2026-04-22"),
+                body_text=(
+                    "Latest update\n\n"
+                    "-----Original Message-----\n"
+                    "Sent: 2026年4月16日\n"
+                    "17:06\n\n"
+                    "To: leng@example.com\n"
+                    "Subject: Topic\n\n"
+                    "Old content"
+                ),
+            ),
+            _mail(
+                "3@example.com",
+                "RE: Topic 2",
+                "b@example.com",
+                ("a@example.com",),
+                _ts("2026-04-22"),
+                body_text=(
+                    "Latest update\n\n"
+                    "-----Original Message-----\n"
+                    "发送时间: Thursday, April 16, 2026 5:27 PM\n\n"
+                    "收件人: leng@example.com\n"
+                    "主题: Topic\n\n"
+                    "Old content"
+                ),
+            ),
+        ),
+    )
+
+    first_content = render_group_markdown(GroupedMail(group_key="topic", subject="Topic", mails=(group.mails[0],)), timezone_mode="utc")
+    second_content = render_group_markdown(GroupedMail(group_key="topic", subject="Topic", mails=(group.mails[1],)), timezone_mode="utc")
+
+    assert "- Mail count: 2" in first_content
+    assert "### Body\nTo: leng@example.com" not in first_content
+    assert "### Body\nSent: 2026年4月16日" not in first_content
+    assert "Old content" in first_content
+
+    assert "- Mail count: 2" in second_content
+    assert "### Body\n收件人: leng@example.com" not in second_content
+    assert "### Body\n发送时间: Thursday, April 16, 2026 5:27 PM" not in second_content
+    assert "Old content" in second_content
+    group = GroupedMail(
+        group_key="topic",
+        subject="Topic",
+        mails=(
+            _mail(
+                "2@example.com",
+                "RE: Topic",
+                "b@example.com",
+                ("a@example.com",),
+                _ts("2026-04-22"),
+                body_text=(
+                    "Latest update\n\n"
+                    "-----Original Message-----\n"
+                    "From: a@example.com\n"
+                    "Sent: Thursday, April 16, 2026 11:30 PM\n"
+                    "To: b@example.com\n"
+                    "Subject: Topic\n\n"
+                    "Old content"
+                ),
+            ),
+        ),
+    )
+
+    content = render_group_markdown(group, timezone_mode="local")
+
+    assert "- Mail count: 2" in content
+    assert "2026-04-16T23:30:00" in content
+
 
 
 def test_render_group_markdown_strips_chinese_on_wrote_pattern():

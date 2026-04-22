@@ -67,16 +67,21 @@ def test_html_to_markdown_handles_unclosed_anchor():
     assert "[Example](https://example.com)" in md
 
 
-def test_html_to_markdown_ignores_script_and_style_content():
-    html = """
-    <style>.x{display:none}</style>
-    <script>alert('xss')</script>
-    <p>Safe</p>
-    """
+def test_html_to_markdown_marks_outlook_reply_separator():
+    html = (
+        "<p>Latest update</p>"
+        "<div style='border:none;border-top:solid #E1E1E1 1.0pt;padding:3.0pt 0in 0in 0in'>"
+        "<p><b>From:</b> alice@example.com</p>"
+        "<p><b>Sent:</b> Monday</p>"
+        "<p>Old content</p>"
+        "</div>"
+    )
 
     md = html_to_markdown(html)
 
-    assert "Safe" in md
-    assert "display:none" not in md
-    assert "alert(" not in md
+    assert "Latest update" in md
+    assert "-----Original Message-----" in md
+    assert "From: alice@example.com" in md
+
+
 

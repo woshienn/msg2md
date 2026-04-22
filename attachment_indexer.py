@@ -31,6 +31,27 @@ class AttachmentIndex:
         self._save()
         return True
 
+    def add_messages(self, rows: Iterable[tuple[str, str, str]]) -> int:
+        next_items: Dict[str, IndexedMessage] = dict(self._items)
+        written = 0
+
+        for message_id, group_key, subject in rows:
+            if message_id in next_items:
+                continue
+            next_items[message_id] = IndexedMessage(
+                message_id=message_id,
+                group_key=group_key,
+                subject=subject,
+            )
+            written += 1
+
+        if written == 0:
+            return 0
+
+        self._items = next_items
+        self._save()
+        return written
+
     def message_ids_for_group(self, group_key: str) -> Tuple[str, ...]:
         return tuple(
             msg.message_id

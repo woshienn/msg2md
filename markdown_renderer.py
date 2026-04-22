@@ -3,10 +3,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import re
-from typing import Mapping, Tuple
+from typing import Mapping, NamedTuple, Tuple
 
-from html_to_markdown import html_to_markdown
+from html_to_markdown import has_outlook_reply_separator, html_to_markdown
 from subject_grouper import MailLike
+
+
+class _SeenBody(NamedTuple):
+    original: str
+    normalized: str
 
 
 @dataclass(frozen=True)
@@ -32,12 +37,12 @@ _ORIGINAL_MESSAGE_LINE_RE = re.compile(
 )
 _ON_WROTE_RE = re.compile(r"^(on\s+.+\s+wrote:|在\s*.+\s*写道[:：])\s*$", re.IGNORECASE)
 _REPLY_HEADER_FIELD_RE = re.compile(
-    r"^(from|sent|to|subject|date|发件人|发送时间|收件人|主题|日期)\s*[:：]\s*",
+    r"^(from|sent|to|cc|subject|date|importance|发件人|发送时间|收件人|抄送|主题|日期|重要性)\s*[:：]\s*",
     re.IGNORECASE,
 )
 _REPLY_DATE_FIELD_RE = re.compile(r"^(sent|date|发送时间|日期)\s*[:：]\s*", re.IGNORECASE)
 _MESSAGE_ID_LINE_RE = re.compile(r"^\s*message-id\s*[:：]\s*<?([^>\s]+)>?\s*$", re.IGNORECASE)
-_LOOSE_HISTORY_START_RE = re.compile(r"^(from|收件人)\s*[:：]\s*", re.IGNORECASE)
+_LOOSE_HISTORY_START_RE = re.compile(r"^(from|importance|收件人|重要性)\s*[:：]\s*", re.IGNORECASE)
 _MIN_NON_EMPTY_LINES_FOR_TRIM = 1
 _MIN_REMAINING_NON_EMPTY_LINES = 1
 
@@ -68,6 +73,14 @@ def _normalize_for_comparison(text: str) -> str:
     return normalized.strip()
 
 
+def _normalized_non_empty_lines(text: str) -> tuple[str, ...]:
+    return tuple(
+        normalized
+        for line in text.splitlines()
+        if (normalized := _normalize_for_comparison(line))
+    )
+
+
 def _message_id_display(message_id: str) -> str:
     normalized = _normalize_message_id(message_id)
     if not normalized:
@@ -91,9 +104,7 @@ def _find_duplicate_content_start(body: str, seen_bodies: set[str]) -> int | Non
     best_length = 0
 
     for start_idx in range(len(lines)):
-        remaining = "\n".join(lines[start_idx:])
-        normalized_remaining = _normalize_for_comparison(remaining)
-
+        normalized_remaining = _normalize_for_comparison("\n".join(lines[start_idx:]))
         if not normalized_remaining or len(normalized_remaining) <= 50:
             continue
 
@@ -101,34 +112,32 @@ def _find_duplicate_content_start(body: str, seen_bodies: set[str]) -> int | Non
             normalized_seen = _normalize_for_comparison(seen)
             if not normalized_seen or len(normalized_seen) <= 50:
                 continue
-
             if normalized_seen not in normalized_remaining:
                 continue
-
-            candidate_length = len(normalized_seen)
-            if candidate_length > best_length:
+            if len(normalized_seen) > best_length:
                 best_idx = start_idx
-                best_length = candidate_length
+                best_length = len(normalized_seen)
 
     return best_idx
 
 
 def _strip_duplicate_content(
     body: str,
-    seen_bodies: set[str],
+    normalized_body: str,
+    seen_bodies: tuple[_SeenBody, ...],
     current_message_id: str,
     other_message_ids: set[str],
 ) -> str:
-    if not body or not seen_bodies:
+    if not body or not normalized_body or len(normalized_body) <= 50 or not seen_bodies:
         return body
 
     lines = body.splitlines()
     message_id_to_keep: str | None = None
+    normalized_lines = tuple(_normalize_for_comparison(line) for line in lines)
 
     for start_idx in range(len(lines)):
-        remaining = "\n".join(lines[start_idx:])
-        normalized_remaining = _normalize_for_comparison(remaining)
-        if not normalized_remaining or len(normalized_remaining) <= 50:
+        normalized_remaining = " ".join(part for part in normalized_lines[start_idx:] if part).strip()
+        if len(normalized_remaining) <= 50:
             continue
 
         matched_message_id = _message_id_in_line(lines[start_idx])
@@ -136,10 +145,9 @@ def _strip_duplicate_content(
             message_id_to_keep = matched_message_id
 
         for seen in seen_bodies:
-            normalized_seen = _normalize_for_comparison(seen)
-            if not normalized_seen or len(normalized_seen) <= 50:
+            if len(seen.normalized) <= 50:
                 continue
-            if normalized_seen not in normalized_remaining:
+            if seen.normalized not in normalized_remaining:
                 continue
 
             prefix = lines[:start_idx]
@@ -290,47 +298,482 @@ def _strip_reply_history(body: str, existing_message_ids: set[str]) -> str:
     return candidate
 
 
+def _trim_reply_history_lines(body: str, other_message_ids: set[str], other_bodies: tuple[str, ...] = ()) -> str:
+    if not other_message_ids:
+        return body
+
+    lines = body.splitlines()
+    if not lines:
+        return body
+
+    def is_history_start(idx: int) -> bool:
+        line = lines[idx]
+        stripped = line.strip()
+        if _ORIGINAL_MESSAGE_LINE_RE.match(stripped):
+            return True
+        if _ON_WROTE_RE.match(stripped):
+            return True
+        embedded_message_id = _embedded_message_id_from_line(line)
+        if embedded_message_id and _has_embedded_message_id_context(lines, idx, line):
+            return True
+        if _reply_header_block_start(lines[idx:]) == 0:
+            return True
+        if _is_loose_history_start_line(line) and _has_loose_history_context(lines, idx, line):
+            return True
+        return False
+
+    def is_history_structure(idx: int) -> bool:
+        line = lines[idx]
+        stripped = line.strip()
+        return bool(
+            stripped
+            and (
+                stripped.startswith(">")
+                or _ORIGINAL_MESSAGE_LINE_RE.match(stripped)
+                or _ON_WROTE_RE.match(stripped)
+                or _is_reply_header_line(line)
+                or _is_loose_history_start_line(line)
+                or _embedded_message_id_from_line(line)
+            )
+        )
+
+    kept: list[str] = []
+    idx = 0
+
+    while idx < len(lines):
+        if not is_history_start(idx):
+            kept.append(lines[idx])
+            idx += 1
+            continue
+
+        if _non_empty_line_count(kept) < _MIN_NON_EMPTY_LINES_FOR_TRIM:
+            return body
+
+        skip_end = len(lines)
+        resume_with_blank = False
+
+        for probe in range(idx, len(lines)):
+            if lines[probe].strip():
+                continue
+
+            next_non_empty = probe + 1
+            while next_non_empty < len(lines) and not lines[next_non_empty].strip():
+                next_non_empty += 1
+
+            if next_non_empty >= len(lines):
+                break
+
+            if is_history_structure(next_non_empty):
+                continue
+
+            skip_end = next_non_empty
+            resume_with_blank = True
+            break
+
+        history_block = "\n".join(lines[idx:skip_end]).strip()
+        history_message_id = next(
+            (
+                embedded
+                for probe in range(idx, skip_end)
+                if (embedded := _embedded_message_id_from_line(lines[probe]))
+            ),
+            None,
+        )
+        if not history_message_id and not _history_block_matches_other_body(history_block, other_bodies):
+            kept.extend(lines[idx:skip_end])
+            idx = skip_end
+            continue
+
+        if history_message_id and (not kept or kept[-1] != f"Message-ID: {_message_id_display(history_message_id)}"):
+            kept.append(f"Message-ID: {_message_id_display(history_message_id)}")
+        if resume_with_blank and kept and kept[-1].strip():
+            kept.append("")
+        idx = skip_end
+
+    candidate = "\n".join(kept).strip()
+    if _non_empty_line_count(candidate.splitlines()) < _MIN_REMAINING_NON_EMPTY_LINES:
+        return body
+
+    return candidate
+
+
+
+
+
+def _extract_reply_date_value(line: str) -> str | None:
+    stripped = _strip_quote_marker(line).strip()
+    matched = re.match(r"^(sent|date|发送时间|日期)\s*[:：]\s*(.*)$", stripped, re.IGNORECASE)
+    if not matched:
+        return None
+    value = matched.group(2).strip()
+    return value or None
+
+
+def _parse_embedded_sent_ts(value: str, *, timezone_mode: str) -> int | None:
+    normalized = " ".join(value.split())
+    tz = _tzinfo_for_mode(timezone_mode)
+    for pattern in ("%Y年%m月%d日 %H:%M", "%A, %B %d, %Y %I:%M %p"):
+        try:
+            parsed = datetime.strptime(normalized, pattern)
+        except ValueError:
+            continue
+        return int(parsed.replace(tzinfo=tz).timestamp())
+    return None
+
+
+def _parse_embedded_header(line: str) -> tuple[str, str] | None:
+    stripped = _strip_quote_marker(line).strip()
+    matched = re.match(
+        r"^(from|to|cc|subject|importance|发件人|收件人|抄送|主题|重要性)\s*[:：]\s*(.*)$",
+        stripped,
+        re.IGNORECASE,
+    )
+    if not matched:
+        return None
+
+    field = matched.group(1).lower()
+    canonical_field = {
+        "发件人": "from",
+        "收件人": "to",
+        "抄送": "cc",
+        "主题": "subject",
+        "重要性": "importance",
+    }.get(field, field)
+    return canonical_field, matched.group(2).strip()
+
+
+def _parse_recipients(value: str) -> tuple[str, ...]:
+    stripped_value = value.strip()
+    if not stripped_value:
+        return ()
+
+    recipients: list[str] = []
+    current: list[str] = []
+    in_quotes = False
+    angle_depth = 0
+
+    for char in stripped_value:
+        if char == '"':
+            in_quotes = not in_quotes
+            current.append(char)
+            continue
+        if char == "<" and not in_quotes:
+            angle_depth += 1
+            current.append(char)
+            continue
+        if char == ">" and not in_quotes and angle_depth > 0:
+            angle_depth -= 1
+            current.append(char)
+            continue
+        if char == ";" and not in_quotes and angle_depth == 0:
+            part = "".join(current).strip()
+            if part:
+                recipients.append(part)
+            current = []
+            continue
+        current.append(char)
+
+    final_part = "".join(current).strip()
+    if final_part:
+        recipients.append(final_part)
+
+    return tuple(recipients)
+
 
 def _should_prefer_html(mail: MailLike) -> bool:
-    return "<table" in mail.body_html.lower()
+    lowered_html = mail.body_html.lower()
+    return "<table" in lowered_html or has_outlook_reply_separator(mail.body_html)
 
 
-def _render_body(mail: MailLike, seen_bodies: set[str], other_message_ids: set[str]) -> tuple[list[str], str]:
+def _history_block_matches_other_body(history_block: str, other_bodies: tuple[str, ...]) -> bool:
+    normalized_history = _normalize_for_comparison(history_block)
+    if not normalized_history:
+        return False
+
+    for other_body in other_bodies:
+        normalized_other_body = _normalize_for_comparison(other_body)
+        if normalized_other_body and normalized_other_body in normalized_history:
+            return True
+
+    return False
+
+
+def _choose_body(mail: MailLike) -> str:
     plain = _normalize_body_text(mail.body_text) if mail.body_text else ""
-    html_converted = ""
 
+    if plain and not _should_prefer_html(mail):
+        return plain
     if mail.body_html:
         html_converted = html_to_markdown(mail.body_html)
+        if html_converted and (_should_prefer_html(mail) or not plain):
+            return html_converted
+    return plain
 
-    chosen_body = ""
-    if html_converted and (_should_prefer_html(mail) or not plain):
-        chosen_body = html_converted
-    elif plain:
-        chosen_body = plain
-    elif html_converted:
-        chosen_body = html_converted
+
+def _single_mail_segment(mail: MailLike, body: str) -> tuple[MailLike, ...]:
+    return (
+        MailLike(
+            message_id=mail.message_id,
+            subject=mail.subject,
+            sender=mail.sender,
+            recipients=mail.recipients,
+            sent_ts=mail.sent_ts,
+            cc_recipients=mail.cc_recipients,
+            attachments=mail.attachments,
+            body_text=body,
+            body_html="",
+        ),
+    )
+
+
+def _segment_header_field_count(segment_lines: list[str]) -> int:
+    field_count = 0
+    previous_line = ""
+
+    for line in segment_lines:
+        stripped = _strip_quote_marker(line).strip()
+        if not stripped:
+            if field_count > 0:
+                previous_line = line
+                continue
+            continue
+
+        if field_count > 0 and _is_header_continuation_line(line, previous_line):
+            previous_line = line
+            continue
+
+        if _embedded_message_id_from_line(line):
+            field_count += 1
+            previous_line = line
+            continue
+
+        if _is_reply_header_line(line):
+            field_count += 1
+            previous_line = line
+            continue
+
+        if _is_reply_date_line(line):
+            field_count += 1
+            previous_line = line
+            continue
+
+        if field_count > 0:
+            break
+        return 0
+
+    return field_count
+
+
+def _has_embedded_strong_split_headers(segment_lines: list[str]) -> bool:
+    return _segment_header_field_count(segment_lines) >= 3
+
+
+def _has_embedded_loose_split_headers(segment_lines: list[str]) -> bool:
+    return _segment_header_field_count(segment_lines) >= 2
+
+
+def _is_header_continuation_line(line: str, previous_line: str) -> bool:
+    stripped = line.strip()
+    if not stripped:
+        return False
+    if _parse_embedded_header(line) is not None:
+        return False
+    if _embedded_message_id_from_line(line):
+        return False
+    if _is_reply_date_line(line):
+        return False
+
+    previous_is_date = _is_reply_date_line(previous_line)
+    previous_header = _parse_embedded_header(previous_line)
+    if previous_header is None and not previous_is_date:
+        return False
+
+    if previous_is_date:
+        return bool(re.match(r"^[\s\d:.,/\-年月日APMapm]+$", stripped))
+
+    return not re.match(r"^[A-Za-z一-鿿][\w一-鿿\s-]*\s*[:：]", stripped)
+
+
+def _split_embedded_mail_segments(
+    mail: MailLike,
+    chosen_body: str | None = None,
+    *,
+    timezone_mode: str = "local",
+) -> tuple[MailLike, ...]:
+    resolved_body = chosen_body if chosen_body is not None else _choose_body(mail)
+    if not resolved_body:
+        return _single_mail_segment(mail, "")
+
+    lines = resolved_body.splitlines()
+    raw_segments: list[list[str]] = []
+    current: list[str] = []
+
+    for line in lines:
+        if _ORIGINAL_MESSAGE_LINE_RE.match(line.strip()):
+            if _non_empty_line_count(current) > 0:
+                raw_segments.append(current)
+            current = []
+            continue
+        current.append(line)
+
+    if _non_empty_line_count(current) > 0:
+        raw_segments.append(current)
+
+    if len(raw_segments) <= 1:
+        return _single_mail_segment(mail, resolved_body)
+
+    historical_segments = raw_segments[1:]
+    split_is_strong = all(
+        _has_embedded_strong_split_headers(segment_lines)
+        for segment_lines in historical_segments
+    )
+    split_is_loose = len(historical_segments) >= 2 and all(
+        _has_embedded_loose_split_headers(segment_lines)
+        for segment_lines in historical_segments
+    )
+    if not split_is_strong and not split_is_loose:
+        return _single_mail_segment(mail, resolved_body)
+
+    expanded: list[MailLike] = [
+        MailLike(
+            message_id=mail.message_id,
+            subject=mail.subject,
+            sender=mail.sender,
+            recipients=mail.recipients,
+            sent_ts=mail.sent_ts,
+            cc_recipients=mail.cc_recipients,
+            attachments=mail.attachments,
+            body_text="\n".join(raw_segments[0]).strip(),
+            body_html="",
+        )
+    ]
+
+    for index, segment_lines in enumerate(historical_segments, start=2):
+        sender = mail.sender
+        recipients = mail.recipients
+        cc_recipients = mail.cc_recipients
+        subject = mail.subject
+        message_id = f"{mail.message_id}#history-{index - 1}"
+        sent_ts = mail.sent_ts
+        body_start = 0
+        saw_header = False
+        pending_date_parts: list[str] = []
+
+        for body_start, line in enumerate(segment_lines):
+            stripped = _strip_quote_marker(line).strip()
+            if not stripped:
+                if saw_header:
+                    next_header_idx = body_start + 1
+                    while next_header_idx < len(segment_lines) and not _strip_quote_marker(segment_lines[next_header_idx]).strip():
+                        next_header_idx += 1
+                    if next_header_idx < len(segment_lines):
+                        next_line = segment_lines[next_header_idx]
+                        if (
+                            _embedded_message_id_from_line(next_line)
+                            or _parse_embedded_header(next_line) is not None
+                            or _is_reply_date_line(next_line)
+                        ):
+                            continue
+                    body_start += 1
+                    break
+                continue
+
+            previous_line = segment_lines[body_start - 1] if body_start > 0 else ""
+            if saw_header and _is_header_continuation_line(line, previous_line):
+                if pending_date_parts:
+                    pending_date_parts.append(stripped)
+                continue
+
+            if pending_date_parts:
+                parsed_sent_ts = _parse_embedded_sent_ts(" ".join(pending_date_parts), timezone_mode=timezone_mode)
+                if parsed_sent_ts is not None:
+                    sent_ts = parsed_sent_ts
+                pending_date_parts = []
+
+            embedded_message_id = _embedded_message_id_from_line(line)
+            if embedded_message_id:
+                message_id = embedded_message_id
+                saw_header = True
+                continue
+
+            header = _parse_embedded_header(line)
+            if header is not None:
+                field, value = header
+                if field == "from" and value:
+                    sender = value
+                elif field == "to" and value:
+                    recipients = _parse_recipients(value) or recipients
+                elif field == "cc" and value:
+                    cc_recipients = _parse_recipients(value) or cc_recipients
+                elif field == "subject" and value:
+                    subject = value
+                saw_header = True
+                continue
+
+            reply_date_value = _extract_reply_date_value(line)
+            if reply_date_value is not None:
+                pending_date_parts = [reply_date_value]
+                saw_header = True
+                continue
+
+            if saw_header:
+                break
+
+        if pending_date_parts:
+            parsed_sent_ts = _parse_embedded_sent_ts(" ".join(pending_date_parts), timezone_mode=timezone_mode)
+            if parsed_sent_ts is not None:
+                sent_ts = parsed_sent_ts
+
+        body = "\n".join(segment_lines[body_start:]).strip()
+        expanded.append(
+            MailLike(
+                message_id=message_id,
+                subject=subject,
+                sender=sender,
+                recipients=recipients,
+                sent_ts=sent_ts,
+                cc_recipients=cc_recipients,
+                attachments=(),
+                body_text=body,
+                body_html="",
+            )
+        )
+
+    return tuple(expanded)
+
+
+def _render_body(
+    mail: MailLike,
+    seen_bodies: tuple[_SeenBody, ...],
+    other_message_ids: set[str],
+    other_bodies: tuple[str, ...] = (),
+) -> tuple[list[str], str, str]:
+    chosen_body = _choose_body(mail)
 
     if not chosen_body:
-        return (["### Body", "(empty)"], "")
+        return (["### Body", "(empty)"], "", "")
 
+    history_trimmed_body = _trim_reply_history_lines(chosen_body, other_message_ids, other_bodies)
+    normalized_body = _normalize_for_comparison(history_trimmed_body)
     trimmed_duplicate = _strip_duplicate_content(
-        chosen_body,
+        history_trimmed_body,
+        normalized_body,
         seen_bodies,
         _normalize_message_id(mail.message_id),
         other_message_ids,
     )
 
     if not trimmed_duplicate:
-        return (["### Body", "(empty)"], chosen_body)
+        return (["### Body", "(empty)"], history_trimmed_body, normalized_body)
 
-    return (["### Body", trimmed_duplicate], chosen_body)
+    return (["### Body", trimmed_duplicate], history_trimmed_body, normalized_body)
 
 
 def _attachment_lines(mail: MailLike, links: tuple[str, ...]) -> list[str]:
     if not mail.attachments and not links:
         return []
 
-    lines = ["### Attachments"]
+    lines = ["", "### Attachments"]
     max_len = max(len(mail.attachments), len(links))
 
     for index in range(max_len):
@@ -357,20 +800,24 @@ def render_group_markdown(
     timezone_mode: str = "local",
     attachment_links_by_message_id: Mapping[str, tuple[str, ...]] | None = None,
 ) -> str:
-    ordered = tuple(sorted(group.mails, key=lambda m: m.sent_ts, reverse=True))
+    sorted_mails = tuple(sorted(group.mails, key=lambda m: m.sent_ts, reverse=True))
+    if len(sorted_mails) == 1:
+        expanded = _split_embedded_mail_segments(sorted_mails[0], timezone_mode=timezone_mode)
+    else:
+        expanded = sorted_mails
     links_by_message_id = attachment_links_by_message_id or {}
-    seen_bodies: set[str] = set()
+    seen_bodies: tuple[_SeenBody, ...] = ()
     lines: list[str] = [
         f"# {group.subject}",
         "",
         f"- Group: {group.group_key}",
-        f"- Mail count: {len(ordered)}",
+        f"- Mail count: {len(expanded)}",
         "",
     ]
 
-    ordered_message_ids = {_normalize_message_id(mail.message_id) for mail in ordered if mail.message_id.strip()}
+    ordered_message_ids = {_normalize_message_id(mail.message_id) for mail in expanded if mail.message_id.strip()}
 
-    for idx, mail in enumerate(ordered, start=1):
+    for idx, mail in enumerate(expanded, start=1):
         recipients = ", ".join(mail.recipients)
         cc_recipients = ", ".join(mail.cc_recipients)
         links = links_by_message_id.get(mail.message_id, ())
@@ -391,16 +838,22 @@ def render_group_markdown(
         ]
         lines.extend(header_lines)
 
-
         lines.extend(_attachment_lines(mail, links))
+        lines.append("")
         current_message_id = _normalize_message_id(mail.message_id)
         other_message_ids = ordered_message_ids - {current_message_id}
-        body_lines, original_body = _render_body(mail, seen_bodies, other_message_ids)
+        other_bodies = tuple(
+            _choose_body(other_mail)
+            for other_mail in expanded
+            if _normalize_message_id(other_mail.message_id) != current_message_id and _choose_body(other_mail)
+        )
+        body_lines, original_body, normalized_body = _render_body(mail, seen_bodies, other_message_ids, other_bodies)
         lines.extend(body_lines)
-        if original_body:
-            seen_bodies.add(original_body)
-        lines.append("")
+        if original_body and normalized_body:
+            seen_bodies = (*seen_bodies, _SeenBody(original=original_body, normalized=normalized_body))
+        if idx < len(expanded):
+            lines.extend(["", "---", ""])
+        else:
+            lines.append("")
 
     return "\n".join(lines).rstrip() + "\n"
-
-

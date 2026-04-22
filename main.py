@@ -9,7 +9,7 @@ from typing import Dict, Iterable, Iterator, Protocol, Tuple
 
 from attachment_fetcher import FetchStats, fetch_attachments
 from attachment_indexer import AttachmentIndex
-from markdown_renderer import GroupedMail, render_group_markdown
+from markdown_renderer import GroupedMail, render_group_markdown, _split_embedded_mail_segments
 from outlook_client import FolderSelectorError, LocalOutlookClient
 from state_store import StateStore
 from subject_grouper import MailLike, group_key, normalize_subject
@@ -82,6 +82,13 @@ def _attachment_message_dir_name(message_id: str) -> str:
     return f"m_{digest}"
 
 
+def _rendered_mail_range(mails: Tuple[MailLike, ...], *, timezone_mode: str) -> Tuple[MailLike, ...]:
+    sorted_mails = tuple(sorted(mails, key=lambda m: m.sent_ts))
+    if len(sorted_mails) != 1:
+        return sorted_mails
+    return tuple(sorted(_split_embedded_mail_segments(sorted_mails[0], timezone_mode=timezone_mode), key=lambda m: m.sent_ts))
+
+
 def _date_range_md_filename(mails: Tuple[MailLike, ...], *, timezone_mode: str) -> str:
     tz = _tzinfo_for_mode(timezone_mode)
     start_ts = min(mail.sent_ts for mail in mails)
@@ -135,9 +142,8 @@ def export_all(
         seen_message_ids.add(mail.message_id)
 
         key = group_key(mail, group_state)
-        existing = grouped.get(key, [])
-        grouped[key] = [*existing, mail]
-        pending_index_rows = [*pending_index_rows, (mail.message_id, key, normalize_subject(mail.subject))]
+        grouped.setdefault(key, []).append(mail)
+        pending_index_rows.append((mail.message_id, key, normalize_subject(mail.subject)))
         exported += 1
 
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -167,6 +173,7 @@ def export_all(
                     )
 
         payload = GroupedMail(group_key=key, subject=subject, mails=sorted_mails)
+        rendered_mails = _rendered_mail_range(sorted_mails, timezone_mode=timezone_mode)
         content = render_group_markdown(
             payload,
             timezone_mode=timezone_mode,
@@ -174,13 +181,12 @@ def export_all(
         )
         for old_md in subject_dir.glob("*.md"):
             old_md.unlink()
-        file_path = subject_dir / _date_range_md_filename(sorted_mails, timezone_mode=timezone_mode)
+        file_path = subject_dir / _date_range_md_filename(rendered_mails, timezone_mode=timezone_mode)
         file_path.write_text(content, encoding="utf-8")
         files_written += 1
 
-    for message_id, key, subject in pending_index_rows:
-        store.mark_processed(message_id, key)
-        index.add_message(message_id, key, subject)
+    store.mark_processed_many((message_id, key) for message_id, key, _ in pending_index_rows)
+    index.add_messages(pending_index_rows)
 
     return ExportStats(
         total=total,
