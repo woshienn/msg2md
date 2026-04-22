@@ -80,6 +80,39 @@ Output structure:
   - For normal grouped threads, this is the earliest and latest real message in the group.
   - For a single mail expanded from embedded history, this range also includes parsed embedded-history dates when available.
 
+Example rendered thread:
+
+```md
+# Design Review
+
+- Group: design review
+- Mail count: 2
+
+## Mail 1
+- Message-ID: <2@example.com>
+- Subject: RE: Design Review
+- From: b@example.com
+- To: a@example.com
+- Date: 2026-04-22T09:00:00+08:00
+- Attachment count: 0
+
+### Body
+Latest update
+
+---
+
+## Mail 2
+- Message-ID: <1@example.com>
+- Subject: Design Review
+- From: a@example.com
+- To: b@example.com
+- Date: 2026-04-21T18:00:00+08:00
+- Attachment count: 0
+
+### Body
+Original decision
+```
+
 Export with explicit timezone mode:
 
 ```bash
@@ -104,6 +137,42 @@ When `--with-attachments` is enabled:
 - Attachments are placed in each subject folder under `_attachments` with hashed message directories:
   - `OUTPUT/<normalized-subject>/_attachments/m_<message-hash>/...`
 - Markdown attachment list uses relative clickable links to downloaded files.
+
+Example with attachments and embedded history expansion:
+
+```md
+# Topic
+
+- Group: topic
+- Mail count: 2
+
+## Mail 1
+- Message-ID: <2@example.com>
+- Subject: RE: Topic
+- From: b@example.com
+- To: a@example.com
+- Date: 2026-04-22T01:00:00+00:00
+- Attachment count: 1
+
+### Attachments
+- [spec.pdf](_attachments/m_abcd1234/spec.pdf) (12345 bytes)
+
+### Body
+Latest update
+
+---
+
+## Mail 2
+- Message-ID: <1@example.com>
+- Subject: Topic
+- From: a@example.com
+- To: b@example.com
+- Date: 2026-04-16T09:27:00+00:00
+- Attachment count: 0
+
+### Body
+Old content
+```
 
 ## Reply History Trimming
 
