@@ -7,10 +7,12 @@ Local tool to export Outlook emails into Markdown files.
 Implemented:
 - Subject normalization and subject-based grouping
 - One subject folder per normalized topic with a single date-range markdown file (`YYYY.MM.DD-YYYY.MM.DD.md`)
-- Markdown rendering with per-mail attachment metadata and attachment links
+- Markdown rendering with explicit per-mail sections (`## Mail N`, `### Attachments`, `### Body`)
 - HTML mail body conversion (including HTML tables -> Markdown tables)
+- Embedded Outlook history expansion into synthetic `Mail N` sections when a single mail body contains structured historical messages
 - Reply history trimming + duplicate content trimming within the same thread
-- Incremental export state store
+- Embedded-header parsing for English and Chinese Outlook reply headers (`From/To/Cc/Subject/Sent/Date`, `发件人/收件人/抄送/主题/发送时间/日期`)
+- Incremental export state store with batched state/index updates per export run
 - Windows local Outlook client (win32com) for mail traversal
 - On-demand attachment download by `message-id` or `subject-file`
 - Optional in-export attachment download into per-message `_attachments` directories
@@ -74,6 +76,9 @@ Date filter behavior:
 Output structure:
 - Markdown files are exported under subject folders:
   - `OUTPUT/<normalized-subject>/<YYYY.MM.DD-YYYY.MM.DD>.md`
+- The filename date range is based on the rendered mail range for that export.
+  - For normal grouped threads, this is the earliest and latest real message in the group.
+  - For a single mail expanded from embedded history, this range also includes parsed embedded-history dates when available.
 
 Export with explicit timezone mode:
 
@@ -103,11 +108,17 @@ When `--with-attachments` is enabled:
 ## Reply History Trimming
 
 The tool automatically removes quoted reply history from email bodies to prevent duplicate content within the same thread. It recognizes:
-- "-----Original Message-----" delimiters
-- "On ... wrote:" / "在 ... 写道：" patterns
-- Canonical reply header blocks (`From/Sent/To/Subject/Date`, requires at least 3 header lines with date + sender + recipient/subject)
-- Loose history marker lines like `From:` / `收件人：` when they appear in reply-like context (for example quoted lines or after a blank separator)
+- `-----Original Message-----` / `-----原始邮件-----` delimiters
+- `On ... wrote:` / `在 ... 写道：` patterns
+- Canonical reply header blocks (`From/Sent/To/Cc/Subject/Date`, requires at least 3 structured header lines)
+- Loose history marker lines like `From:` / `收件人：` / `Importance:` when they appear in reply-like context
 - Embedded `Message-ID:` lines that match another mail in the same subject group when nearby reply-header context exists
+- Wrapped embedded header continuation lines, including folded date/time and recipient lines
+
+For single top-level mails, the renderer can also expand structured embedded Outlook history into separate synthetic mail sections. In that mode:
+- historical header fields are promoted into the synthetic mail metadata instead of staying in `### Body`
+- duplicate historical content is trimmed when the same content already exists elsewhere in the rendered thread
+- `### Attachments` is only emitted when attachments exist for that mail section
 
 These guards are designed to reduce false positives when normal body text contains words like `From:`.
 
