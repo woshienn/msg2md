@@ -9,6 +9,11 @@ _OUTLOOK_SEPARATOR_DIV_RE = re.compile(
     r"<div\b[^>]*\bstyle\s*=\s*(['\"])(?P<style>.*?)\1",
     re.IGNORECASE | re.DOTALL,
 )
+_OUTLOOK_MOBILE_REPLY_BLOCK_RE = re.compile(
+    r"<div\b[^>]*\bid\s*=\s*(['\"])divRplyFwdMsg\1",
+    re.IGNORECASE,
+)
+_OUTLOOK_MOBILE_REPLY_HR_RE = re.compile(r"<hr\b", re.IGNORECASE)
 
 
 def _is_outlook_separator_style(style: str) -> bool:
@@ -20,7 +25,7 @@ def has_outlook_reply_separator(html: str) -> bool:
     for matched in _OUTLOOK_SEPARATOR_DIV_RE.finditer(html):
         if _is_outlook_separator_style(matched.group("style")):
             return True
-    return False
+    return bool(_OUTLOOK_MOBILE_REPLY_BLOCK_RE.search(html) and _OUTLOOK_MOBILE_REPLY_HR_RE.search(html))
 
 
 class _SimpleHtmlToMarkdownParser(HTMLParser):
@@ -37,6 +42,7 @@ class _SimpleHtmlToMarkdownParser(HTMLParser):
 
         self._ignored_tag_depth = 0
         self._in_outlook_separator_div = False
+        self._in_outlook_mobile_reply_div = False
 
     def _append_text(self, value: str) -> None:
         if self._current_cell is not None:
@@ -76,14 +82,23 @@ class _SimpleHtmlToMarkdownParser(HTMLParser):
 
         if lowered == "div":
             style = ""
+            div_id = ""
             for key, value in attrs:
-                if key.lower() == "style" and value:
+                lowered_key = key.lower()
+                if lowered_key == "style" and value:
                     style = value
-                    break
+                if lowered_key == "id" and value:
+                    div_id = value
             if _is_outlook_separator_style(style):
                 self._ensure_blank_line()
                 self._parts.append("-----Original Message-----\n")
                 self._in_outlook_separator_div = True
+                return
+            if div_id.lower() == "divrplyfwdmsg":
+                if not self._parts or self._parts[-1] != "-----Original Message-----\n":
+                    self._ensure_blank_line()
+                    self._parts.append("-----Original Message-----\n")
+                self._in_outlook_mobile_reply_div = True
             return
 
         if lowered == "table":
@@ -130,6 +145,9 @@ class _SimpleHtmlToMarkdownParser(HTMLParser):
             return
 
         if lowered == "div":
+            if self._in_outlook_mobile_reply_div:
+                self._in_outlook_mobile_reply_div = False
+                return
             if self._in_outlook_separator_div:
                 self._in_outlook_separator_div = False
             return

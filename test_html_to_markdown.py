@@ -84,4 +84,28 @@ def test_html_to_markdown_marks_outlook_reply_separator():
     assert "From: alice@example.com" in md
 
 
+def test_html_to_markdown_marks_outlook_mobile_reply_separator():
+    html = (
+        "<p>Latest update</p>"
+        "<div class='MsoNormal' align='center' style='text-align:center'>"
+        "<hr size='2' width='98%' align='center'>"
+        "</div>"
+        "<div id='divRplyFwdMsg'>"
+        "<p><b>From:</b> alice@example.com</p>"
+        "<p><b>Sent:</b> Thursday, April 16, 2026 5:27 PM</p>"
+        "<p><b>To:</b> bob@example.com</p>"
+        "<p><b>Subject:</b> Topic</p>"
+        "<p>Old content</p>"
+        "</div>"
+    )
+
+    md = html_to_markdown(html)
+
+    assert "Latest update" in md
+    assert "-----Original Message-----" in md
+    assert "From: alice@example.com" in md
+    assert "Subject: Topic" in md
+    assert "Old content" in md
+
+
 

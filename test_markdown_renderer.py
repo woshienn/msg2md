@@ -411,6 +411,45 @@ def test_render_group_markdown_strips_outlook_html_reply_separator():
     assert "Old content" in content
 
 
+def test_render_group_markdown_expands_outlook_mobile_html_reply_separator():
+    group = GroupedMail(
+        group_key="topic",
+        subject="Topic",
+        mails=(
+            _mail(
+                "2@example.com",
+                "RE: Topic",
+                "b@example.com",
+                ("a@example.com",),
+                _ts("2026-04-22"),
+                body_text="",
+                body_html=(
+                    "<p>Latest update</p>"
+                    "<div class='MsoNormal' align='center' style='text-align:center'>"
+                    "<hr size='2' width='98%' align='center'>"
+                    "</div>"
+                    "<div id='divRplyFwdMsg'>"
+                    "<p><b>From:</b> a@example.com</p>"
+                    "<p><b>Sent:</b> Thursday, April 16, 2026 5:27 PM</p>"
+                    "<p><b>To:</b> b@example.com</p>"
+                    "<p><b>Subject:</b> Topic</p>"
+                    "<p>Old content</p>"
+                    "</div>"
+                ),
+            ),
+        ),
+    )
+
+    content = render_group_markdown(group, timezone_mode="utc")
+
+    assert "- Mail count: 2" in content
+    assert "## Mail 1" in content
+    assert "## Mail 2" in content
+    assert "Latest update" in content
+    assert "Old content" in content
+    assert "### Body\nFrom: a@example.com" not in content
+
+
 def test_render_group_markdown_strips_on_single_from_marker_line():
     group = GroupedMail(
         group_key="topic__part1",
