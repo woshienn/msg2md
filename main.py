@@ -13,7 +13,7 @@ from typing import Dict, Iterable, Iterator, Protocol, Tuple
 from attachment_fetcher import FetchStats, fetch_attachments
 from attachment_indexer import AttachmentIndex
 from markdown_renderer import AttachmentLink, GroupedMail, render_group_markdown, _split_embedded_mail_segments
-from outlook_client import FolderSelectorError, LocalOutlookClient
+from outlook_client import FolderSelectorError, LocalOutlookClient, SavedAttachment
 from state_store import StateStore
 from subject_grouper import MailLike, group_key, normalize_subject
 
@@ -23,7 +23,7 @@ class MailSource(Protocol):
 
 
 class AttachmentSource(Protocol):
-    def save_attachments(self, message_id: str, output_dir: Path) -> Tuple[Path, ...]: ...
+    def save_attachments(self, message_id: str, output_dir: Path) -> Tuple[Path | SavedAttachment, ...]: ...
 
 
 @dataclass(frozen=True)
@@ -237,8 +237,10 @@ def _stage_attachment_links(
             continue
 
         links: list[AttachmentLink] = []
-        for path in saved:
-            source_path = path if path.is_absolute() else staging_dir / path
+        for index, saved_attachment in enumerate(saved):
+            attachment_meta = mail.attachments[index] if index < len(mail.attachments) else None
+            source_path = saved_attachment.path if isinstance(saved_attachment, SavedAttachment) else saved_attachment
+            source_path = source_path if source_path.is_absolute() else staging_dir / source_path
             source_resolved = _validate_saved_attachment_path(source_path, staging_dir)
             target_name = _attachment_export_name(mail.message_id, source_resolved.name)
             final_path = subject_dir / target_name
@@ -246,7 +248,16 @@ def _stage_attachment_links(
             if source_resolved != staged_path:
                 _unlink_if_exists(staged_path)
                 source_resolved.replace(staged_path)
-            link = AttachmentLink(path=target_name, display_name=source_resolved.name)
+            content_id = saved_attachment.content_id if isinstance(saved_attachment, SavedAttachment) else None
+            content_location = saved_attachment.content_location if isinstance(saved_attachment, SavedAttachment) else None
+            is_inline = saved_attachment.is_inline if isinstance(saved_attachment, SavedAttachment) else False
+            link = AttachmentLink(
+                path=target_name,
+                display_name=attachment_meta.filename if isinstance(saved_attachment, SavedAttachment) and attachment_meta is not None else source_resolved.name,
+                content_id=content_id,
+                content_location=content_location,
+                is_inline=is_inline,
+            )
             links.append(link)
             staged_files.append(
                 _StagedAttachment(

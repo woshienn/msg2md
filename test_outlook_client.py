@@ -92,11 +92,25 @@ class _FakeFolder:
         self.Folders = _FakeFolders(folders)
 
 
+class _FakeAttachmentPropertyAccessor:
+    def __init__(self, values: dict[str, object] | None = None, should_raise: bool = False):
+        self._values = values or {}
+        self._should_raise = should_raise
+
+    def GetProperty(self, proptag: str):
+        if self._should_raise:
+            raise RuntimeError("cannot get property")
+        if proptag not in self._values:
+            raise RuntimeError("missing property")
+        return self._values[proptag]
+
+
 class _FakeAttachment:
-    def __init__(self, filename: str):
+    def __init__(self, filename: str, property_accessor=None):
         self.FileName = filename
         self.Size = 123
         self.saved_to: str | None = None
+        self.PropertyAccessor = property_accessor
 
     def SaveAsFile(self, path: str):
         self.saved_to = path
@@ -539,7 +553,41 @@ def test_local_outlook_client_handles_attachments_property_error():
 
 
 
-def test_local_outlook_client_save_attachments_skips_empty_collection_without_creating_directory(tmp_path: Path):
+def test_local_outlook_client_extracts_inline_attachment_metadata():
+    accessor = _FakeAttachmentPropertyAccessor(
+        {
+            "http://schemas.microsoft.com/mapi/proptag/0x3712001F": "<image001.png@abc>",
+            "http://schemas.microsoft.com/mapi/proptag/0x3713001F": "cid:image001.png@abc",
+            "http://schemas.microsoft.com/mapi/proptag/0x37140003": 4,
+        }
+    )
+
+    class _MailWithInlineAttachment(_FakeMailItem):
+        def __init__(self):
+            super().__init__(
+                entry_id="m-inline",
+                subject="Topic",
+                sender="a@example.com",
+                to="b@example.com",
+                ts=1_700_000_000,
+            )
+            self.Attachments = _FakeAttachments((_FakeAttachment("diagram.png", property_accessor=accessor),))
+
+    mail = _MailWithInlineAttachment()
+    nested = _FakeFolder(name="Nested", items=(mail,), folders=())
+    root = _FakeFolder(name="Mailbox", items=(), folders=(nested,))
+    ns = _FakeNamespace((root,))
+    app = _FakeApp(ns)
+
+    client = LocalOutlookClient(platform_name="Windows", outlook_app=app)
+    mails = tuple(client.iter_all_mails())
+
+    assert mails[0].attachments[0].content_id == "<image001.png@abc>"
+    assert mails[0].attachments[0].content_location == "cid:image001.png@abc"
+    assert mails[0].attachments[0].is_inline is True
+
+
+def test_local_outlook_client_save_attachments_returns_empty_tuple_for_no_attachments(tmp_path: Path):
     item = _FakeItemWithAttachments(())
     ns = _FakeNamespace((), items_by_id={"m1": item})
     app = _FakeApp(ns)
@@ -565,9 +613,9 @@ def test_local_outlook_client_save_attachments_deduplicates_names_and_returns_ab
     client = LocalOutlookClient(platform_name="Windows", outlook_app=app)
     saved = client.save_attachments("m1", tmp_path / "downloads")
 
-    assert tuple(path.name for path in saved) == ("report.pdf", "report_1.pdf", "report_2.pdf")
-    assert all(path.is_absolute() for path in saved)
-    assert all(path.parent == (tmp_path / "downloads").resolve() for path in saved)
+    assert tuple(attachment.path.name for attachment in saved) == ("report.pdf", "report_1.pdf", "report_2.pdf")
+    assert all(attachment.path.is_absolute() for attachment in saved)
+    assert all(attachment.path.parent == (tmp_path / "downloads").resolve() for attachment in saved)
     assert tuple(Path(att.saved_to or "").name for att in attachments) == (
         "report.pdf",
         "report_1.pdf",
@@ -575,7 +623,31 @@ def test_local_outlook_client_save_attachments_deduplicates_names_and_returns_ab
     )
 
 
-def test_local_outlook_client_safe_filename_shortens_long_attachment_name():
+def test_local_outlook_client_save_attachments_returns_inline_metadata(tmp_path: Path):
+    attachments = (
+        _FakeAttachment(
+            "diagram.png",
+            property_accessor=_FakeAttachmentPropertyAccessor(
+                {
+                    "http://schemas.microsoft.com/mapi/proptag/0x3712001F": "<image001.png@abc>",
+                    "http://schemas.microsoft.com/mapi/proptag/0x37140003": 4,
+                }
+            ),
+        ),
+    )
+    item = _FakeItemWithAttachments(attachments)
+    ns = _FakeNamespace((), items_by_id={"m1": item})
+    app = _FakeApp(ns)
+
+    client = LocalOutlookClient(platform_name="Windows", outlook_app=app)
+    saved = client.save_attachments("m1", tmp_path / "downloads")
+
+    assert saved[0].path.name == "diagram.png"
+    assert saved[0].content_id == "<image001.png@abc>"
+    assert saved[0].is_inline is True
+
+
+def test_local_outlook_client_safe_filename_truncates_long_names():
     client = LocalOutlookClient(platform_name="Windows")
 
     filename = client._safe_filename("a" * 300 + ".pdf")

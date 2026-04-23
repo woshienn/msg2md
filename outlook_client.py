@@ -12,6 +12,10 @@ from subject_grouper import AttachmentMeta, MailLike
 
 MAIL_ITEM_CLASS = 43
 _SENDER_SMTP_MAPI_PROPTAG = "http://schemas.microsoft.com/mapi/proptag/0x5D01001F"
+_ATTACHMENT_CONTENT_ID_PROPTAG = "http://schemas.microsoft.com/mapi/proptag/0x3712001F"
+_ATTACHMENT_CONTENT_LOCATION_PROPTAG = "http://schemas.microsoft.com/mapi/proptag/0x3713001F"
+_ATTACHMENT_FLAGS_PROPTAG = "http://schemas.microsoft.com/mapi/proptag/0x37140003"
+_ATTACHMENT_HIDDEN_PROPTAG = "http://schemas.microsoft.com/mapi/proptag/0x7FFE000B"
 
 
 class FolderSelectorError(ValueError):
@@ -22,6 +26,9 @@ class FolderSelectorError(ValueError):
 class SavedAttachment:
     filename: str
     path: Path
+    content_id: str | None = None
+    content_location: str | None = None
+    is_inline: bool = False
 
 
 class LocalOutlookClient:
@@ -59,7 +66,7 @@ class LocalOutlookClient:
                 root_names=root_names,
             )
 
-    def save_attachments(self, message_id: str, output_dir: Path) -> Tuple[Path, ...]:
+    def save_attachments(self, message_id: str, output_dir: Path) -> Tuple[SavedAttachment, ...]:
         current_platform = (self._platform_name or platform.system()).lower()
         if current_platform != "windows":
             raise RuntimeError("LocalOutlookClient requires Windows with Outlook installed")
@@ -72,7 +79,7 @@ class LocalOutlookClient:
             return ()
 
         resolved_output_dir = output_dir.resolve()
-        saved: list[Path] = []
+        saved: list[SavedAttachment] = []
         used_names: set[str] = set()
 
         count = int(getattr(attachments, "Count", 0))
@@ -87,7 +94,15 @@ class LocalOutlookClient:
             unique_name = self._unique_name(sanitized, used_names)
             target = resolved_output_dir / unique_name
             attachment.SaveAsFile(str(target))
-            saved.append(target)
+            saved.append(
+                SavedAttachment(
+                    filename=unique_name,
+                    path=target,
+                    content_id=self._attachment_property(attachment, _ATTACHMENT_CONTENT_ID_PROPTAG),
+                    content_location=self._attachment_property(attachment, _ATTACHMENT_CONTENT_LOCATION_PROPTAG),
+                    is_inline=self._attachment_is_inline(attachment),
+                )
+            )
 
         return tuple(saved)
 
@@ -314,8 +329,38 @@ class LocalOutlookClient:
             except Exception:
                 size_bytes = 0
 
-            result.append(AttachmentMeta(filename=filename, size_bytes=size_bytes))
+            result.append(
+                AttachmentMeta(
+                    filename=filename,
+                    size_bytes=size_bytes,
+                    content_id=self._attachment_property(attachment, _ATTACHMENT_CONTENT_ID_PROPTAG),
+                    content_location=self._attachment_property(attachment, _ATTACHMENT_CONTENT_LOCATION_PROPTAG),
+                    is_inline=self._attachment_is_inline(attachment),
+                )
+            )
         return tuple(result)
+
+    def _attachment_property(self, attachment: Any, proptag: str) -> str | None:
+        try:
+            accessor = getattr(attachment, "PropertyAccessor", None)
+        except Exception:
+            accessor = None
+        if accessor is None:
+            return None
+        try:
+            value = accessor.GetProperty(proptag)
+        except Exception:
+            return None
+        normalized = str(value or "").strip()
+        return normalized or None
+
+    def _attachment_is_inline(self, attachment: Any) -> bool:
+        flags = self._attachment_property(attachment, _ATTACHMENT_FLAGS_PROPTAG)
+        hidden = self._attachment_property(attachment, _ATTACHMENT_HIDDEN_PROPTAG)
+        try:
+            return bool(int(flags or "0") & 0x4) or str(hidden or "").lower() == "true"
+        except ValueError:
+            return str(hidden or "").lower() == "true"
 
     def _safe_filename(self, value: str) -> str:
         invalid = '<>:"/\\|?*\n\r\t'

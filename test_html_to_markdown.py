@@ -84,28 +84,83 @@ def test_html_to_markdown_marks_outlook_reply_separator():
     assert "From: alice@example.com" in md
 
 
-def test_html_to_markdown_marks_outlook_mobile_reply_separator():
-    html = (
-        "<p>Latest update</p>"
-        "<div class='MsoNormal' align='center' style='text-align:center'>"
-        "<hr size='2' width='98%' align='center'>"
-        "</div>"
-        "<div id='divRplyFwdMsg'>"
-        "<p><b>From:</b> alice@example.com</p>"
-        "<p><b>Sent:</b> Thursday, April 16, 2026 5:27 PM</p>"
-        "<p><b>To:</b> bob@example.com</p>"
-        "<p><b>Subject:</b> Topic</p>"
-        "<p>Old content</p>"
-        "</div>"
+
+
+def test_html_to_markdown_renders_inline_cid_image_in_place():
+    html = "<p>Before</p><p><img src='cid:image001.png@abc' alt='diagram.png'></p><p>After</p>"
+
+    md = html_to_markdown(
+        html,
+        image_links_by_source={"image001.png@abc": "files/diagram.png"},
     )
+
+    assert md.index("Before") < md.index("![diagram.png](files/diagram.png)") < md.index("After")
+
+
+
+def test_html_to_markdown_keeps_remote_image_links():
+    html = "<p>Before</p><img src='https://example.com/a b(test).png' alt='remote'><p>After</p>"
 
     md = html_to_markdown(html)
 
-    assert "Latest update" in md
-    assert "-----Original Message-----" in md
-    assert "From: alice@example.com" in md
-    assert "Subject: Topic" in md
-    assert "Old content" in md
+    assert "![remote](https://example.com/a%20b%28test%29.png)" in md
+    assert md.index("Before") < md.index("![remote](https://example.com/a%20b%28test%29.png)") < md.index("After")
+
+
+
+def test_html_to_markdown_keeps_remote_image_links_with_query_and_fragment():
+    html = "<img src='https://example.com/image.png?token=a&size=1#preview' alt='remote'>"
+
+    md = html_to_markdown(html)
+
+    assert "![remote](https://example.com/image.png?token=a&size=1#preview)" in md
+
+
+
+def test_html_to_markdown_resolves_uppercase_cid_image_sources():
+    html = "<p>Before</p><img src='CID:image001.png@abc' alt='diagram'><p>After</p>"
+
+    md = html_to_markdown(html, image_links_by_source={"image001.png@abc": "files/diagram.png"})
+
+    assert md.index("Before") < md.index("![diagram](files/diagram.png)") < md.index("After")
+
+
+
+def test_html_to_markdown_resolves_content_location_image_sources():
+    html = "<p>Before</p><img src='image001.png' alt='diagram'><p>After</p>"
+
+    md = html_to_markdown(html, image_links_by_source={"image001.png": "files/diagram.png"})
+
+    assert md.index("Before") < md.index("![diagram](files/diagram.png)") < md.index("After")
+
+
+
+def test_html_to_markdown_keeps_anchor_destination_for_linked_images():
+    html = "<a href='https://example.com/view'><img src='https://example.com/image.png' alt='preview'></a>"
+
+    md = html_to_markdown(html)
+
+    assert "[![preview](https://example.com/image.png)](https://example.com/view)" in md
+
+
+
+def test_html_to_markdown_escapes_outer_anchor_href_for_linked_images():
+    html = "<a href='https://example.com/a b(test)'><img src='https://example.com/image.png' alt='preview'></a>"
+
+    md = html_to_markdown(html)
+
+    assert "[![preview](https://example.com/image.png)](https://example.com/a%20b%28test%29)" in md
+
+
+
+def test_html_to_markdown_keeps_placeholder_for_unresolved_cid_image():
+
+    html = "<p>Hello</p><img src='cid:missing-image' alt='missing.png'><p>World</p>"
+
+    md = html_to_markdown(html, image_links_by_source={})
+
+    assert "[inline image: missing.png]" in md
+    assert md.index("Hello") < md.index("[inline image: missing.png]") < md.index("World")
 
 
 

@@ -14,6 +14,9 @@ _REPLY_FORWARD_PREFIX_RE = re.compile(r"^\s*(re|fw|fwd|回复|转发)\s*[:：]\s
 class AttachmentMeta:
     filename: str
     size_bytes: int
+    content_id: str | None = None
+    content_location: str | None = None
+    is_inline: bool = False
 
 
 @dataclass(frozen=True)

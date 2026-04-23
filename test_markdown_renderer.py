@@ -273,7 +273,51 @@ def test_render_group_markdown_escapes_attachment_label_markdown_chars():
 
 
 
-def test_render_group_markdown_prefers_html_when_table_present():
+def test_render_group_markdown_prefers_html_and_inlines_cid_images():
+    group = GroupedMail(
+        group_key="topic__part1",
+        subject="Topic",
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                attachments=(
+                    AttachmentMeta(
+                        filename="diagram.png",
+                        size_bytes=123,
+                        content_id="image001.png@abc",
+                        is_inline=True,
+                    ),
+                ),
+                body_text="plain body",
+                body_html="<p>Before</p><p><img src='cid:image001.png@abc' alt='diagram.png'></p><p>After</p>",
+            ),
+        ),
+    )
+
+    content = render_group_markdown(
+        group,
+        attachment_links_by_message_id={
+            "1": (
+                AttachmentLink(
+                    path="diagram_1234.png",
+                    display_name="diagram.png",
+                    content_id="image001.png@abc",
+                    is_inline=True,
+                ),
+            )
+        },
+    )
+
+    assert "plain body" not in content
+    assert content.index("Before") < content.index("![diagram.png](diagram_1234.png)") < content.index("After")
+    assert "### Attachments" not in content
+    assert "- Attachment count: 0" in content
+
+
     group = GroupedMail(
         group_key="topic__part1",
         subject="Topic",
@@ -296,7 +340,259 @@ def test_render_group_markdown_prefers_html_when_table_present():
     assert "| A | 1 |" in content
 
 
+def test_render_group_markdown_hides_content_location_inline_attachments():
+    group = GroupedMail(
+        group_key="topic__part1",
+        subject="Topic",
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                attachments=(
+                    AttachmentMeta(
+                        filename="diagram.png",
+                        size_bytes=123,
+                        content_location="image001.png",
+                        is_inline=True,
+                    ),
+                ),
+                body_text="plain body",
+                body_html="<p>Before</p><p><img src='image001.png' alt='diagram.png'></p><p>After</p>",
+            ),
+        ),
+    )
+
+    content = render_group_markdown(
+        group,
+        attachment_links_by_message_id={
+            "1": (
+                AttachmentLink(
+                    path="diagram_1234.png",
+                    display_name="diagram.png",
+                    content_location="image001.png",
+                    is_inline=True,
+                ),
+            )
+        },
+    )
+
+    assert content.index("Before") < content.index("![diagram.png](diagram_1234.png)") < content.index("After")
+    assert "### Attachments" not in content
+    assert "- Attachment count: 0" in content
+
+
+
+def test_render_group_markdown_keeps_plain_body_when_html_image_is_unresolved():
+    group = GroupedMail(
+        group_key="topic__part1",
+        subject="Topic",
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                body_text="plain body",
+                body_html="<p><img src='cid:missing-image' alt='missing.png'></p>",
+            ),
+        ),
+    )
+
+    content = render_group_markdown(group)
+
+    assert "plain body" in content
+    assert "[inline image: missing.png]" not in content
+
+
+
+def test_render_group_markdown_keeps_inline_attachment_visible_when_plain_body_is_selected():
+    group = GroupedMail(
+        group_key="topic__part1",
+        subject="Topic",
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                attachments=(
+                    AttachmentMeta(
+                        filename="diagram.png",
+                        size_bytes=123,
+                        content_id="image001.png@abc",
+                        is_inline=True,
+                    ),
+                ),
+                body_text="Please review the screenshot",
+                body_html="<p><img src='cid:image001.png@abc' alt='diagram.png'></p>",
+            ),
+        ),
+    )
+
+    content = render_group_markdown(
+        group,
+        attachment_links_by_message_id={
+            "1": (
+                AttachmentLink(
+                    path="diagram_1234.png",
+                    display_name="diagram.png",
+                    content_id="image001.png@abc",
+                    is_inline=True,
+                ),
+            )
+        },
+    )
+
+    assert "Please review the screenshot" in content
+    assert "### Attachments" in content
+    assert "[diagram.png](diagram_1234.png) (123 bytes)" in content
+    assert "- Attachment count: 1" in content
+
+
+
+def test_render_group_markdown_keeps_plain_body_when_html_has_only_resolved_image():
+    group = GroupedMail(
+        group_key="topic__part1",
+        subject="Topic",
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                attachments=(
+                    AttachmentMeta(
+                        filename="diagram.png",
+                        size_bytes=123,
+                        content_id="image001.png@abc",
+                        is_inline=True,
+                    ),
+                ),
+                body_text="Please review the screenshot",
+                body_html="<p><img src='cid:image001.png@abc' alt='diagram.png'></p>",
+            ),
+        ),
+    )
+
+    content = render_group_markdown(
+        group,
+        attachment_links_by_message_id={
+            "1": (
+                AttachmentLink(
+                    path="diagram_1234.png",
+                    display_name="diagram.png",
+                    content_id="image001.png@abc",
+                    is_inline=True,
+                ),
+            )
+        },
+    )
+
+    assert "Please review the screenshot" in content
+    assert "![diagram.png](diagram_1234.png)" not in content
+
+
+
+def test_render_group_markdown_keeps_plain_body_when_html_has_only_linked_inline_image():
+    group = GroupedMail(
+        group_key="topic__part1",
+        subject="Topic",
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                attachments=(
+                    AttachmentMeta(
+                        filename="diagram.png",
+                        size_bytes=123,
+                        content_id="image001.png@abc",
+                        is_inline=True,
+                    ),
+                ),
+                body_text="Please review the screenshot",
+                body_html="<p><a href='https://example.com/view'><img src='cid:image001.png@abc' alt='diagram.png'></a></p>",
+            ),
+        ),
+    )
+
+    content = render_group_markdown(
+        group,
+        attachment_links_by_message_id={
+            "1": (
+                AttachmentLink(
+                    path="diagram_1234.png",
+                    display_name="diagram.png",
+                    content_id="image001.png@abc",
+                    is_inline=True,
+                ),
+            )
+        },
+    )
+
+    assert "Please review the screenshot" in content
+    assert "[![diagram.png](diagram_1234.png)](https://example.com/view)" not in content
+    assert "### Attachments" in content
+    assert "[diagram.png](diagram_1234.png) (123 bytes)" in content
+    assert "- Attachment count: 1" in content
+
+
+
+def test_render_group_markdown_keeps_non_inline_cid_attachment_visible():
+    group = GroupedMail(
+        group_key="topic__part1",
+        subject="Topic",
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                attachments=(
+                    AttachmentMeta(
+                        filename="report.pdf",
+                        size_bytes=123,
+                        content_id="file-123",
+                        is_inline=False,
+                    ),
+                ),
+                body_text="plain body",
+            ),
+        ),
+    )
+
+    content = render_group_markdown(
+        group,
+        attachment_links_by_message_id={
+            "1": (
+                AttachmentLink(
+                    path="report_1234.pdf",
+                    display_name="report.pdf",
+                    content_id="file-123",
+                    is_inline=False,
+                ),
+            )
+        },
+    )
+
+    assert "### Attachments" in content
+    assert "[report.pdf](report_1234.pdf) (123 bytes)" in content
+    assert "- Attachment count: 1" in content
+
+
+
 def test_render_group_markdown_compacts_excessive_blank_lines_in_text_body():
+
+
     group = GroupedMail(
         group_key="topic__part1",
         subject="Topic",

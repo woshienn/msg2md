@@ -3,6 +3,7 @@ from __future__ import annotations
 from html import unescape
 from html.parser import HTMLParser
 import re
+from urllib.parse import quote
 
 
 _OUTLOOK_SEPARATOR_DIV_RE = re.compile(
@@ -28,12 +29,30 @@ def has_outlook_reply_separator(html: str) -> bool:
     return bool(_OUTLOOK_MOBILE_REPLY_BLOCK_RE.search(html) and _OUTLOOK_MOBILE_REPLY_HR_RE.search(html))
 
 
+def _encode_markdown_link_path(path: str) -> str:
+    if path.lower().startswith(("http://", "https://")):
+        return quote(path, safe=":/-_.~?&=#%")
+    return quote(path, safe=":/-_.~")
+
+
+def _normalize_image_source(value: str) -> str:
+    normalized = value.strip().strip("<>").strip()
+    if normalized.lower().startswith("cid:"):
+        normalized = normalized[4:]
+    return normalized.strip().lower()
+
+
+def _escape_markdown_image_alt(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("]", "\\]").replace("[", "\\[")
+
+
 class _SimpleHtmlToMarkdownParser(HTMLParser):
-    def __init__(self) -> None:
+    def __init__(self, image_links_by_source: dict[str, str] | None = None) -> None:
         super().__init__()
         self._parts: list[str] = []
         self._current_link: str | None = None
         self._current_link_text: list[str] = []
+        self._image_links_by_source = image_links_by_source or {}
 
         self._in_table = False
         self._table_rows: list[list[str]] = []
@@ -47,6 +66,9 @@ class _SimpleHtmlToMarkdownParser(HTMLParser):
     def _append_text(self, value: str) -> None:
         if self._current_cell is not None:
             self._current_cell.append(value)
+            return
+        if self._current_link is not None:
+            self._current_link_text.append(value)
             return
         self._parts.append(value)
 
@@ -64,12 +86,25 @@ class _SimpleHtmlToMarkdownParser(HTMLParser):
         if self._current_link is None:
             return
         text = "".join(self._current_link_text).strip()
-        if text and self._current_link:
-            self._append_text(f"[{text}]({self._current_link})")
-        elif text:
-            self._append_text(text)
+        current_link = self._current_link
         self._current_link = None
         self._current_link_text = []
+        if text and current_link:
+            self._append_text(f"[{text}]({_encode_markdown_link_path(current_link)})")
+        elif text:
+            self._append_text(text)
+
+    def _append_image(self, src: str, alt: str) -> None:
+        normalized_alt = _escape_markdown_image_alt(alt.strip() or "image")
+        normalized_src = _normalize_image_source(src)
+        link = self._image_links_by_source.get(normalized_src)
+        if link:
+            self._append_text(f"![{normalized_alt}]({_encode_markdown_link_path(link)})")
+            return
+        if src.lower().startswith(("http://", "https://")):
+            self._append_text(f"![{normalized_alt}]({_encode_markdown_link_path(src)})")
+            return
+        self._append_text(f"[inline image: {alt.strip() or 'image'}]")
 
     def handle_starttag(self, tag: str, attrs) -> None:
         lowered = tag.lower()
@@ -133,6 +168,19 @@ class _SimpleHtmlToMarkdownParser(HTMLParser):
                     break
             self._current_link = href
             self._current_link_text = []
+            return
+
+        if lowered == "img":
+            src = ""
+            alt = ""
+            for key, value in attrs:
+                lowered_key = key.lower()
+                if lowered_key == "src" and value:
+                    src = value
+                elif lowered_key == "alt" and value:
+                    alt = value
+            if src:
+                self._append_image(src, alt)
 
     def handle_endtag(self, tag: str) -> None:
         lowered = tag.lower()
@@ -242,8 +290,8 @@ class _SimpleHtmlToMarkdownParser(HTMLParser):
         return "\n".join(compacted).strip()
 
 
-def html_to_markdown(html: str) -> str:
-    parser = _SimpleHtmlToMarkdownParser()
+def html_to_markdown(html: str, image_links_by_source: dict[str, str] | None = None) -> str:
+    parser = _SimpleHtmlToMarkdownParser(image_links_by_source=image_links_by_source)
     parser.feed(html)
     parser.close()
     return parser.result()

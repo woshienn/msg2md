@@ -20,6 +20,9 @@ class _SeenBody(NamedTuple):
 class AttachmentLink:
     path: str
     display_name: str
+    content_id: str | None = None
+    content_location: str | None = None
+    is_inline: bool = False
 
 
 @dataclass(frozen=True)
@@ -87,6 +90,43 @@ def _normalized_non_empty_lines(text: str) -> tuple[str, ...]:
         for line in text.splitlines()
         if (normalized := _normalize_for_comparison(line))
     )
+
+
+
+
+def _normalize_inline_key(value: str | None) -> str | None:
+    if not value:
+        return None
+    normalized = value.strip().strip("<>")
+    if normalized.lower().startswith("cid:"):
+        normalized = normalized[4:]
+    normalized = normalized.strip().lower()
+    return normalized or None
+
+
+def _inline_image_lookup(links: tuple[AttachmentLink, ...]) -> dict[str, str]:
+    lookup: dict[str, str] = {}
+    for link in links:
+        if not link.is_inline:
+            continue
+        for candidate in (link.content_id, link.content_location):
+            normalized = _normalize_inline_key(candidate)
+            if normalized:
+                lookup[normalized] = link.path
+    return lookup
+
+
+def _inline_reference_keys(content_id: str | None, content_location: str | None) -> tuple[str, ...]:
+    keys: list[str] = []
+    for candidate in (content_id, content_location):
+        normalized = _normalize_inline_key(candidate)
+        if normalized:
+            keys.append(normalized)
+    return tuple(keys)
+
+
+def _has_inline_reference(content_id: str | None, content_location: str | None, is_inline: bool) -> bool:
+    return is_inline and bool(_inline_reference_keys(content_id, content_location))
 
 
 def _message_id_display(message_id: str) -> str:
@@ -488,9 +528,41 @@ def _parse_recipients(value: str) -> tuple[str, ...]:
     return tuple(recipients)
 
 
-def _should_prefer_html(mail: MailLike) -> bool:
+def _contains_rendered_markdown_image(body: str) -> bool:
+    return bool(re.search(r"!\[[^\]]*\]\([^\)]+\)", body))
+
+
+def _rendered_html_has_non_image_content(body: str) -> bool:
+    without_linked_images = re.sub(r"\[\s*!\[[^\]]*\]\([^\)]+\)\s*\]\([^\)]+\)", "", body)
+    without_images = re.sub(r"!\[[^\]]*\]\([^\)]+\)", "", without_linked_images)
+    return bool(without_images.strip())
+
+
+def _html_has_resolved_inline_image(mail: MailLike, links: tuple[AttachmentLink, ...], html_body: str) -> bool:
+    if not _contains_rendered_markdown_image(html_body):
+        return False
+    resolved_inline_keys = set(_inline_image_lookup(links))
+    if not resolved_inline_keys:
+        return False
+    return any(key in resolved_inline_keys for key in _inline_reference_keys_from_html(mail.body_html))
+
+
+def _should_prefer_html(mail: MailLike, links: tuple[AttachmentLink, ...] = (), html_body: str = "") -> bool:
     lowered_html = mail.body_html.lower()
-    return "<table" in lowered_html or has_outlook_reply_separator(mail.body_html)
+    if "<table" in lowered_html or has_outlook_reply_separator(mail.body_html):
+        return True
+    rendered_html = html_body or (html_to_markdown(mail.body_html, image_links_by_source=_inline_image_lookup(links)) if mail.body_html else "")
+    return _html_has_resolved_inline_image(mail, links, rendered_html) and _rendered_html_has_non_image_content(rendered_html)
+
+
+def _inline_reference_keys_from_html(body_html: str) -> tuple[str, ...]:
+    matches = re.findall(r"<img\b[^>]*\bsrc\s*=\s*(['\"])(.*?)\1", body_html, flags=re.IGNORECASE | re.DOTALL)
+    keys: list[str] = []
+    for _, value in matches:
+        normalized = _normalize_inline_key(value)
+        if normalized:
+            keys.append(normalized)
+    return tuple(keys)
 
 
 def _history_block_matches_other_body(history_block: str, other_bodies: tuple[str, ...]) -> bool:
@@ -506,16 +578,39 @@ def _history_block_matches_other_body(history_block: str, other_bodies: tuple[st
     return False
 
 
-def _choose_body(mail: MailLike) -> str:
-    plain = _normalize_body_text(mail.body_text) if mail.body_text else ""
+def _rendered_inline_keys_from_body(body: str, links: tuple[AttachmentLink, ...]) -> tuple[str, ...]:
+    rendered_keys: list[str] = []
+    for link in links:
+        if not link.is_inline:
+            continue
+        encoded_path = _encode_markdown_link_path(link.path)
+        if f"]({encoded_path})" not in body:
+            continue
+        rendered_keys.extend(_inline_reference_keys(link.content_id, link.content_location))
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for key in rendered_keys:
+        if key in seen:
+            continue
+        seen.add(key)
+        ordered.append(key)
+    return tuple(ordered)
 
-    if plain and not _should_prefer_html(mail):
-        return plain
-    if mail.body_html:
-        html_converted = html_to_markdown(mail.body_html)
-        if html_converted and (_should_prefer_html(mail) or not plain):
-            return html_converted
-    return plain
+
+def _choose_body(mail: MailLike, links: tuple[AttachmentLink, ...] = ()) -> str:
+    body, _ = _selected_body(mail, links)
+    return body
+
+
+def _selected_body(mail: MailLike, links: tuple[AttachmentLink, ...] = ()) -> tuple[str, tuple[str, ...]]:
+    plain = _normalize_body_text(mail.body_text) if mail.body_text else ""
+    html_converted = html_to_markdown(mail.body_html, image_links_by_source=_inline_image_lookup(links)) if mail.body_html else ""
+
+    if plain and not _should_prefer_html(mail, links, html_converted):
+        return plain, _rendered_inline_keys_from_body(plain, links)
+    if html_converted and (_should_prefer_html(mail, links, html_converted) or not plain):
+        return html_converted, _rendered_inline_keys_from_body(html_converted, links)
+    return plain, _rendered_inline_keys_from_body(plain, links)
 
 
 def _single_mail_segment(mail: MailLike, body: str) -> tuple[MailLike, ...]:
@@ -755,13 +850,15 @@ def _render_body(
     seen_bodies: tuple[_SeenBody, ...],
     other_message_ids: set[str],
     other_bodies: tuple[str, ...] = (),
+    links: tuple[AttachmentLink, ...] = (),
+    chosen_body: str | None = None,
 ) -> tuple[list[str], str, str]:
-    chosen_body = _choose_body(mail)
+    selected_body = chosen_body if chosen_body is not None else _choose_body(mail, links)
 
-    if not chosen_body:
+    if not selected_body:
         return (["### Body", "(empty)"], "", "")
 
-    history_trimmed_body = _trim_reply_history_lines(chosen_body, other_message_ids, other_bodies)
+    history_trimmed_body = _trim_reply_history_lines(selected_body, other_message_ids, other_bodies)
     normalized_body = _normalize_for_comparison(history_trimmed_body)
     trimmed_duplicate = _strip_duplicate_content(
         history_trimmed_body,
@@ -785,30 +882,46 @@ def _escape_markdown_link_label(text: str) -> str:
     return text.replace("\\", "\\\\").replace("]", "\\]").replace("[", "\\[")
 
 
-def _attachment_lines(mail: MailLike, links: tuple[AttachmentLink, ...]) -> list[str]:
-    if not mail.attachments and not links:
+def _attachment_lines(
+    mail: MailLike,
+    links: tuple[AttachmentLink, ...],
+    rendered_inline_keys: set[str] | None = None,
+) -> list[str]:
+    hidden_inline_keys = rendered_inline_keys or set()
+    visible_attachments = [
+        attachment
+        for attachment in mail.attachments
+        if not any(key in hidden_inline_keys for key in _inline_reference_keys(attachment.content_id, attachment.content_location))
+    ]
+    visible_links = [
+        link
+        for link in links
+        if not any(key in hidden_inline_keys for key in _inline_reference_keys(link.content_id, link.content_location))
+    ]
+
+    if not visible_attachments and not visible_links:
         return []
 
+    links_by_name: dict[str, list[AttachmentLink]] = {}
+    for link in visible_links:
+        links_by_name.setdefault(link.display_name, []).append(link)
+
     lines = ["", "### Attachments"]
-    max_len = max(len(mail.attachments), len(links))
-
-    for index in range(max_len):
-        attachment = mail.attachments[index] if index < len(mail.attachments) else None
-        link = links[index] if index < len(links) else None
-
-        if attachment is not None and link is not None:
+    for attachment in visible_attachments:
+        matched_links = links_by_name.get(attachment.filename, [])
+        link = matched_links.pop(0) if matched_links else None
+        if link is not None:
             lines.append(
                 f"- [{_escape_markdown_link_label(attachment.filename)}]({_encode_markdown_link_path(link.path)}) ({attachment.size_bytes} bytes)"
             )
             continue
+        lines.append(f"- {_escape_markdown_link_label(attachment.filename)} ({attachment.size_bytes} bytes)")
 
-        if attachment is not None:
-            lines.append(f"- {_escape_markdown_link_label(attachment.filename)} ({attachment.size_bytes} bytes)")
-            continue
-
-        display_name = _escape_markdown_link_label(link.display_name) if link is not None else "attachment"
-        link_path = _encode_markdown_link_path(link.path) if link is not None else ""
-        lines.append(f"- [{display_name}]({link_path})")
+    for remaining_links in links_by_name.values():
+        for link in remaining_links:
+            display_name = _escape_markdown_link_label(link.display_name)
+            link_path = _encode_markdown_link_path(link.path)
+            lines.append(f"- [{display_name}]({link_path})")
 
     return lines
 
@@ -821,7 +934,13 @@ def render_group_markdown(
 ) -> str:
     sorted_mails = tuple(sorted(group.mails, key=lambda m: m.sent_ts, reverse=True))
     if len(sorted_mails) == 1:
-        expanded = _split_embedded_mail_segments(sorted_mails[0], timezone_mode=timezone_mode)
+        only_mail = sorted_mails[0]
+        only_links = attachment_links_by_message_id.get(only_mail.message_id, ()) if attachment_links_by_message_id else ()
+        expanded = _split_embedded_mail_segments(
+            only_mail,
+            chosen_body=_choose_body(only_mail, only_links),
+            timezone_mode=timezone_mode,
+        )
     else:
         expanded = sorted_mails
     links_by_message_id = attachment_links_by_message_id or {}
@@ -840,7 +959,9 @@ def render_group_markdown(
         recipients = ", ".join(mail.recipients)
         cc_recipients = ", ".join(mail.cc_recipients)
         links = links_by_message_id.get(mail.message_id, ())
-        attachment_count = len(links) if links else len(mail.attachments)
+        chosen_body, rendered_inline_keys = _selected_body(mail, links)
+        rendered_attachment_lines = _attachment_lines(mail, links, set(rendered_inline_keys))
+        attachment_count = sum(1 for line in rendered_attachment_lines if line.startswith("- [") or re.match(r"^- [^\[]", line))
         header_lines = [
             f"## Mail {idx}",
             f"- Message-ID: {mail.message_id}",
@@ -857,16 +978,24 @@ def render_group_markdown(
         ]
         lines.extend(header_lines)
 
-        lines.extend(_attachment_lines(mail, links))
+        lines.extend(rendered_attachment_lines)
         lines.append("")
         current_message_id = _normalize_message_id(mail.message_id)
         other_message_ids = ordered_message_ids - {current_message_id}
         other_bodies = tuple(
-            _choose_body(other_mail)
+            _choose_body(other_mail, links_by_message_id.get(other_mail.message_id, ()))
             for other_mail in expanded
-            if _normalize_message_id(other_mail.message_id) != current_message_id and _choose_body(other_mail)
+            if _normalize_message_id(other_mail.message_id) != current_message_id
+            and _choose_body(other_mail, links_by_message_id.get(other_mail.message_id, ()))
         )
-        body_lines, original_body, normalized_body = _render_body(mail, seen_bodies, other_message_ids, other_bodies)
+        body_lines, original_body, normalized_body = _render_body(
+            mail,
+            seen_bodies,
+            other_message_ids,
+            other_bodies,
+            links,
+            chosen_body,
+        )
         lines.extend(body_lines)
         if original_body and normalized_body:
             seen_bodies = (*seen_bodies, _SeenBody(original=original_body, normalized=normalized_body))

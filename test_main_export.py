@@ -4,6 +4,7 @@ from pathlib import Path
 
 from attachment_indexer import AttachmentIndex
 from main import FakeMailSource, _attachment_export_name, _safe_attachment_filename, _safe_filename, export_all
+from outlook_client import SavedAttachment
 from subject_grouper import AttachmentMeta, MailLike
 
 
@@ -51,24 +52,46 @@ def _only_md_file(subject_dir: Path) -> Path:
 
 
 class _FakeAttachmentMailSource:
-    def __init__(self, mails: tuple[MailLike, ...], attachments_by_message_id: dict[str, tuple[str, ...]]):
+    def __init__(
+        self,
+        mails: tuple[MailLike, ...],
+        attachments_by_message_id: dict[str, tuple[str, ...]],
+        saved_attachments_by_message_id: dict[str, tuple[SavedAttachment, ...]] | None = None,
+    ):
         self._mails = mails
         self._attachments_by_message_id = attachments_by_message_id
+        self._saved_attachments_by_message_id = saved_attachments_by_message_id or {}
         self.saved_calls: list[tuple[str, Path]] = []
 
     def iter_all_mails(self, folders=None):
         return iter(self._mails)
 
-    def save_attachments(self, message_id: str, output_dir: Path) -> tuple[Path, ...]:
+    def save_attachments(self, message_id: str, output_dir: Path) -> tuple[Path | SavedAttachment, ...]:
         self.saved_calls = [*self.saved_calls, (message_id, output_dir)]
         output_dir.mkdir(parents=True, exist_ok=True)
+        saved_attachments = self._saved_attachments_by_message_id.get(message_id)
+        if saved_attachments is not None:
+            saved: list[SavedAttachment] = []
+            for attachment in saved_attachments:
+                path = output_dir / attachment.filename
+                path.write_text(message_id, encoding="utf-8")
+                saved.append(
+                    SavedAttachment(
+                        filename=attachment.filename,
+                        path=path,
+                        content_id=attachment.content_id,
+                        content_location=attachment.content_location,
+                        is_inline=attachment.is_inline,
+                    )
+                )
+            return tuple(saved)
         names = self._attachments_by_message_id.get(message_id, ())
-        saved: list[Path] = []
+        saved_paths: list[Path] = []
         for name in names:
             path = output_dir / name
             path.write_text(message_id, encoding="utf-8")
-            saved.append(path)
-        return tuple(saved)
+            saved_paths.append(path)
+        return tuple(saved_paths)
 
 
 
@@ -785,6 +808,62 @@ def test_export_all_keeps_blank_line_after_date_headers_out_of_body(tmp_path: Pa
     assert "Old content" in second_content
 
 
+
+
+def test_export_all_inlines_cid_images_at_body_position(tmp_path: Path):
+    output_dir = tmp_path / "out"
+    state_path = tmp_path / "state" / "state.json"
+    index_path = tmp_path / "state" / "attachment-index.json"
+
+    source = _FakeAttachmentMailSource(
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                attachments=(
+                    AttachmentMeta(
+                        filename="diagram.png",
+                        size_bytes=100,
+                        content_id="image001.png@abc",
+                        is_inline=True,
+                    ),
+                ),
+                body_text="plain body",
+                body_html="<p>Before</p><p><img src='cid:image001.png@abc' alt='diagram.png'></p><p>After</p>",
+            ),
+        ),
+        attachments_by_message_id={},
+        saved_attachments_by_message_id={
+            "1": (
+                SavedAttachment(
+                    filename="diagram.png",
+                    path=Path("diagram.png"),
+                    content_id="image001.png@abc",
+                    is_inline=True,
+                ),
+            ),
+        },
+    )
+
+    stats = export_all(
+        output_dir=output_dir,
+        state_path=state_path,
+        index_path=index_path,
+        source=source,
+        timezone_mode="utc",
+        with_attachments=True,
+    )
+
+    assert stats.attachments_downloaded == 1
+    subject_dir = output_dir / "topic"
+    md_file = _only_md_file(subject_dir)
+    content = md_file.read_text(encoding="utf-8")
+    expected_name = _attachment_export_name("1", "diagram.png")
+    assert content.index("Before") < content.index(f"![diagram.png]({expected_name})") < content.index("After")
+    assert "### Attachments" not in content
 def test_export_all_with_attachments_writes_links_and_counts(tmp_path: Path):
     output_dir = tmp_path / "out"
     state_path = tmp_path / "state" / "state.json"
@@ -883,7 +962,136 @@ def test_export_all_with_attachments_accepts_absolute_saved_paths_with_relative_
 
 
 
+def test_export_all_with_path_only_attachment_source_keeps_visible_attachment(tmp_path: Path):
+    output_dir = tmp_path / "out"
+    state_path = tmp_path / "state" / "state.json"
+    index_path = tmp_path / "state" / "attachment-index.json"
+
+    source = _FakeAttachmentMailSource(
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                attachments=(
+                    AttachmentMeta(filename="inline.png", size_bytes=10, content_id="cid:inline", is_inline=True),
+                    AttachmentMeta(filename="report.pdf", size_bytes=100),
+                ),
+                body_text="plain body",
+                body_html="<p><img src='cid:inline' alt='inline.png'></p>",
+            ),
+        ),
+        attachments_by_message_id={
+            "1": ("report.pdf",),
+        },
+    )
+
+    export_all(
+        output_dir=output_dir,
+        state_path=state_path,
+        index_path=index_path,
+        source=source,
+        timezone_mode="utc",
+        with_attachments=True,
+    )
+
+    md_file = _only_md_file(output_dir / "topic")
+    content = md_file.read_text(encoding="utf-8")
+
+    assert "plain body" in content
+    assert "[report.pdf](report_356a192b.pdf) (100 bytes)" in content
+    assert "### Attachments" in content
+    assert "[inline image: inline.png]" not in content
+
+
+
+def test_export_all_with_path_only_attachment_source_keeps_linked_attachment(tmp_path: Path):
+    output_dir = tmp_path / "out"
+    state_path = tmp_path / "state" / "state.json"
+    index_path = tmp_path / "state" / "attachment-index.json"
+
+    source = _FakeAttachmentMailSource(
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                attachments=(AttachmentMeta(filename="report.pdf", size_bytes=100),),
+                body_text="plain body",
+            ),
+        ),
+        attachments_by_message_id={
+            "1": ("report.pdf",),
+        },
+    )
+
+    export_all(
+        output_dir=output_dir,
+        state_path=state_path,
+        index_path=index_path,
+        source=source,
+        timezone_mode="utc",
+        with_attachments=True,
+    )
+
+    md_file = _only_md_file(output_dir / "topic")
+    content = md_file.read_text(encoding="utf-8")
+
+    assert f"[report.pdf]({_attachment_export_name('1', 'report.pdf')}) (100 bytes)" in content
+
+
+
+def test_export_all_with_saved_attachment_uses_original_attachment_name_for_link_label(tmp_path: Path):
+    output_dir = tmp_path / "out"
+    state_path = tmp_path / "state" / "state.json"
+    index_path = tmp_path / "state" / "attachment-index.json"
+
+    source = _FakeAttachmentMailSource(
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                attachments=(AttachmentMeta(filename="a:b.pdf", size_bytes=100),),
+                body_text="plain body",
+            ),
+        ),
+        attachments_by_message_id={},
+        saved_attachments_by_message_id={
+            "1": (
+                SavedAttachment(
+                    filename="a_b.pdf",
+                    path=Path("a_b.pdf"),
+                ),
+            ),
+        },
+    )
+
+    export_all(
+        output_dir=output_dir,
+        state_path=state_path,
+        index_path=index_path,
+        source=source,
+        timezone_mode="utc",
+        with_attachments=True,
+    )
+
+    md_file = _only_md_file(output_dir / "topic")
+    content = md_file.read_text(encoding="utf-8")
+
+    assert "[a:b.pdf](a_b_356a192b.pdf) (100 bytes)" in content
+
+
+
 def test_export_all_with_attachments_uses_saved_names_when_metadata_missing(tmp_path: Path):
+
+
     output_dir = tmp_path / "out"
     state_path = tmp_path / "state" / "state.json"
     index_path = tmp_path / "state" / "attachment-index.json"
