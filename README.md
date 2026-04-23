@@ -15,7 +15,7 @@ Implemented:
 - Incremental export state store with batched state/index updates per export run
 - Windows local Outlook client (win32com) for mail traversal
 - On-demand attachment download by `message-id` or `subject-file`
-- Optional in-export attachment download into per-message `_attachments` directories
+- Optional in-export attachment download beside each subject markdown export with stable hashed filenames
 
 ## Requirements
 
@@ -134,9 +134,9 @@ python3 main.py export \
 ```
 
 When `--with-attachments` is enabled:
-- Attachments are placed in each subject folder under `_attachments` with hashed message directories:
-  - `OUTPUT/<normalized-subject>/_attachments/m_<message-hash>/...`
-- Markdown attachment list uses relative clickable links to downloaded files.
+- Attachments are placed directly in the same subject folder as the exported markdown file.
+- Saved filenames are stable and collision-safe: `<original-stem>_<message-hash><suffix>`.
+- Markdown attachment list uses relative clickable links to those files.
 
 Example with attachments and embedded history expansion:
 
@@ -155,7 +155,7 @@ Example with attachments and embedded history expansion:
 - Attachment count: 1
 
 ### Attachments
-- [spec.pdf](_attachments/m_abcd1234/spec.pdf) (12345 bytes)
+- [spec.pdf](spec_abcd1234.pdf) (12345 bytes)
 
 ### Body
 Latest update

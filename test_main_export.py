@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from attachment_indexer import AttachmentIndex
-from main import ATTACHMENT_DIR_NAME, FakeMailSource, _attachment_message_dir_name, _safe_filename, export_all
+from main import FakeMailSource, _attachment_export_name, _safe_attachment_filename, _safe_filename, export_all
 from subject_grouper import AttachmentMeta, MailLike
 
 
@@ -45,7 +45,7 @@ def _range_filename(*timestamps: int) -> str:
 
 
 def _only_md_file(subject_dir: Path) -> Path:
-    md_files = tuple(subject_dir.glob("*.md"))
+    md_files = tuple(path for path in subject_dir.glob("*.md") if path.stem.count(".") == 4 and "-" in path.stem)
     assert len(md_files) == 1
     return md_files[0]
 
@@ -61,8 +61,14 @@ class _FakeAttachmentMailSource:
 
     def save_attachments(self, message_id: str, output_dir: Path) -> tuple[Path, ...]:
         self.saved_calls = [*self.saved_calls, (message_id, output_dir)]
+        output_dir.mkdir(parents=True, exist_ok=True)
         names = self._attachments_by_message_id.get(message_id, ())
-        return tuple(output_dir / name for name in names)
+        saved: list[Path] = []
+        for name in names:
+            path = output_dir / name
+            path.write_text(message_id, encoding="utf-8")
+            saved.append(path)
+        return tuple(saved)
 
 
 
@@ -824,8 +830,8 @@ def test_export_all_with_attachments_writes_links_and_counts(tmp_path: Path):
     subject_dir = output_dir / "topic"
     md_file = _only_md_file(subject_dir)
     content = md_file.read_text(encoding="utf-8")
-    assert f"[a.pdf]({ATTACHMENT_DIR_NAME}/{_attachment_message_dir_name('1')}/a.pdf) (100 bytes)" in content
-    assert f"[b.png]({ATTACHMENT_DIR_NAME}/{_attachment_message_dir_name('2')}/b.png) (200 bytes)" in content
+    assert f"[a.pdf]({_attachment_export_name('1', 'a.pdf')}) (100 bytes)" in content
+    assert f"[b.png]({_attachment_export_name('2', 'b.png')}) (200 bytes)" in content
 
 
 def test_export_all_with_attachments_accepts_absolute_saved_paths_with_relative_output_dir(tmp_path: Path, monkeypatch):
@@ -870,7 +876,7 @@ def test_export_all_with_attachments_accepts_absolute_saved_paths_with_relative_
     subject_dir = relative_output / "topic"
     md_file = _only_md_file(subject_dir)
     content = md_file.read_text(encoding="utf-8")
-    assert f"[a.pdf]({ATTACHMENT_DIR_NAME}/{_attachment_message_dir_name('1')}/a.pdf) (100 bytes)" in content
+    assert f"[a.pdf]({_attachment_export_name('1', 'a.pdf')}) (100 bytes)" in content
 
 
 
@@ -911,29 +917,37 @@ def test_export_all_with_attachments_uses_saved_names_when_metadata_missing(tmp_
     subject_dir = output_dir / "topic"
     md_file = _only_md_file(subject_dir)
     content = md_file.read_text(encoding="utf-8")
-    assert f"[downloaded.pdf]({ATTACHMENT_DIR_NAME}/{_attachment_message_dir_name('1')}/downloaded.pdf)" in content
+    assert f"[downloaded.pdf]({_attachment_export_name('1', 'downloaded.pdf')})" in content
 
 
 
-def test_export_all_with_attachments_uses_short_attachment_directories(tmp_path: Path):
+def test_export_all_with_attachments_uses_subject_directory_and_unique_names(tmp_path: Path):
     output_dir = tmp_path / "out"
     state_path = tmp_path / "state" / "state.json"
     index_path = tmp_path / "state" / "attachment-index.json"
-    long_message_id = "A" * 180
 
     source = _FakeAttachmentMailSource(
         mails=(
             _mail(
-                long_message_id,
+                "1",
                 "Very Long Topic",
                 "a@example.com",
                 ("b@example.com",),
                 1_700_000_000,
                 attachments=(AttachmentMeta(filename="report.pdf", size_bytes=100),),
             ),
+            _mail(
+                "2",
+                "RE: Very Long Topic",
+                "b@example.com",
+                ("a@example.com",),
+                1_700_000_100,
+                attachments=(AttachmentMeta(filename="report.pdf", size_bytes=200),),
+            ),
         ),
         attachments_by_message_id={
-            long_message_id: ("report.pdf",),
+            "1": ("report.pdf",),
+            "2": ("report.pdf",),
         },
     )
 
@@ -946,76 +960,295 @@ def test_export_all_with_attachments_uses_short_attachment_directories(tmp_path:
         with_attachments=True,
     )
 
-    saved_message_id, saved_dir = source.saved_calls[0]
-    assert saved_message_id == long_message_id
-    assert saved_dir.parent.name == ATTACHMENT_DIR_NAME
-    assert saved_dir.name == _attachment_message_dir_name(long_message_id)
-    assert len(saved_dir.name) < 20
+    first_message_id, first_dir = source.saved_calls[0]
+    second_message_id, second_dir = source.saved_calls[1]
+    assert first_message_id == "1"
+    assert second_message_id == "2"
+    assert first_dir.parent == second_dir.parent == output_dir / "very long topic"
+    assert first_dir.name.startswith(".attachments_tmp_")
+    assert second_dir.name.startswith(".attachments_tmp_")
 
     subject_dir = output_dir / "very long topic"
     md_file = _only_md_file(subject_dir)
     content = md_file.read_text(encoding="utf-8")
-    assert f"[report.pdf]({ATTACHMENT_DIR_NAME}/{_attachment_message_dir_name(long_message_id)}/report.pdf)" in content
+    assert f"[report.pdf]({_attachment_export_name('1', 'report.pdf')}) (100 bytes)" in content
+    assert f"[report.pdf]({_attachment_export_name('2', 'report.pdf')}) (200 bytes)" in content
+    assert (subject_dir / _attachment_export_name('1', 'report.pdf')).exists()
+    assert (subject_dir / _attachment_export_name('2', 'report.pdf')).exists()
+    assert (subject_dir / _attachment_export_name('1', 'report.pdf')).read_text(encoding="utf-8") == "1"
+    assert (subject_dir / _attachment_export_name('2', 'report.pdf')).read_text(encoding="utf-8") == "2"
+    assert md_file.name == "2023.11.14-2023.11.14.md"
 
 
 
 
-def test_export_all_does_not_mark_state_when_write_fails(tmp_path: Path):
+def test_export_all_does_not_delete_existing_export_when_replacement_write_fails(tmp_path: Path, monkeypatch):
     output_dir = tmp_path / "out"
     state_path = tmp_path / "state" / "state.json"
     index_path = tmp_path / "state" / "attachment-index.json"
+    subject_dir = output_dir / "topic"
+    subject_dir.mkdir(parents=True, exist_ok=True)
+    old_export = subject_dir / "2023.11.14-2023.11.15.md"
+    old_export.write_text("old export", encoding="utf-8")
+
     source = FakeMailSource(
         mails=(
             _mail("1", "Topic", "a@example.com", ("b@example.com",), 1_700_000_000),
         )
     )
 
-    class _BrokenPath:
-        def write_text(self, *args, **kwargs):
+    original_replace = Path.replace
+
+    def _failing_replace(self: Path, target: Path):
+        if Path(target) == subject_dir / "2023.11.14-2023.11.14.md":
             raise OSError("disk full")
+        return original_replace(self, target)
 
-    class _BrokenDateDir:
-        def __truediv__(self, _name):
-            return _BrokenPath()
-
-        def mkdir(self, *args, **kwargs):
-            return None
-
-        def resolve(self):
-            return self
-
-        def glob(self, _pattern):
-            return ()
-
-    class _BrokenOutputDir:
-        def __truediv__(self, _name):
-            return _BrokenDateDir()
-
-        def mkdir(self, *args, **kwargs):
-            return None
+    monkeypatch.setattr(Path, "replace", _failing_replace)
 
     with pytest.raises(OSError):
         export_all(
-            output_dir=_BrokenOutputDir(),
+            output_dir=output_dir,
             state_path=state_path,
             index_path=index_path,
             source=source,
             timezone_mode="utc",
         )
 
-    store = AttachmentIndex(index_path)
-    assert store.message_ids_for_group("topic") == ()
+    assert old_export.read_text(encoding="utf-8") == "old export"
+    assert not (subject_dir / "2023.11.14-2023.11.14.md").exists()
     assert not state_path.exists()
+    assert not index_path.exists()
 
 
-def test_safe_filename_replaces_invalid_characters():
-    raw = 'topic<>:"/\\|?*\n\r\tname'
-    result = _safe_filename(raw)
+def test_export_all_removes_staged_attachments_when_markdown_replace_fails(tmp_path: Path, monkeypatch):
+    output_dir = tmp_path / "out"
+    state_path = tmp_path / "state" / "state.json"
+    index_path = tmp_path / "state" / "attachment-index.json"
 
-    assert result.startswith("topic")
-    assert result.endswith("name")
-    for ch in '<>:"/\\|?*\n\r\t':
-        assert ch not in result
+    source = _FakeAttachmentMailSource(
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                attachments=(AttachmentMeta(filename="report.pdf", size_bytes=100),),
+            ),
+        ),
+        attachments_by_message_id={
+            "1": ("report.pdf",),
+        },
+    )
+
+    original_replace = Path.replace
+
+    def _failing_replace(self: Path, target: Path):
+        if Path(target) == output_dir / "topic" / "2023.11.14-2023.11.14.md":
+            raise OSError("disk full")
+        return original_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", _failing_replace)
+
+    with pytest.raises(OSError):
+        export_all(
+            output_dir=output_dir,
+            state_path=state_path,
+            index_path=index_path,
+            source=source,
+            timezone_mode="utc",
+            with_attachments=True,
+        )
+
+    subject_dir = output_dir / "topic"
+    assert not (subject_dir / _attachment_export_name("1", "report.pdf")).exists()
+    assert not (subject_dir / "2023.11.14-2023.11.14.md").exists()
+    assert not state_path.exists()
+    assert not index_path.exists()
+
+
+def test_export_all_restores_existing_attachment_when_markdown_replace_fails(tmp_path: Path, monkeypatch):
+    output_dir = tmp_path / "out"
+    state_path = tmp_path / "state" / "state.json"
+    index_path = tmp_path / "state" / "attachment-index.json"
+    subject_dir = output_dir / "topic"
+    subject_dir.mkdir(parents=True, exist_ok=True)
+    existing_attachment = subject_dir / _attachment_export_name("1", "report.pdf")
+    existing_attachment.write_text("old attachment", encoding="utf-8")
+
+    source = _FakeAttachmentMailSource(
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                attachments=(AttachmentMeta(filename="report.pdf", size_bytes=100),),
+            ),
+        ),
+        attachments_by_message_id={
+            "1": ("report.pdf",),
+        },
+    )
+
+    original_replace = Path.replace
+
+    def _failing_replace(self: Path, target: Path):
+        if Path(target) == output_dir / "topic" / "2023.11.14-2023.11.14.md":
+            raise OSError("disk full")
+        return original_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", _failing_replace)
+
+    with pytest.raises(OSError):
+        export_all(
+            output_dir=output_dir,
+            state_path=state_path,
+            index_path=index_path,
+            source=source,
+            timezone_mode="utc",
+            with_attachments=True,
+        )
+
+    assert existing_attachment.read_text(encoding="utf-8") == "old attachment"
+
+
+class _AbsoluteAttachmentMailSource(_FakeAttachmentMailSource):
+    def save_attachments(self, message_id: str, output_dir: Path) -> tuple[Path, ...]:
+        saved = super().save_attachments(message_id, output_dir)
+        return tuple(path.resolve() for path in saved)
+
+
+class _EscapingAttachmentMailSource(_FakeAttachmentMailSource):
+    def save_attachments(self, message_id: str, output_dir: Path) -> tuple[Path, ...]:
+        outside = output_dir.parent / f"{message_id}.pdf"
+        outside.write_text(message_id, encoding="utf-8")
+        return (outside.resolve(),)
+
+
+def test_export_all_rejects_attachment_paths_outside_staging_dir(tmp_path: Path):
+    output_dir = tmp_path / "out"
+    state_path = tmp_path / "state" / "state.json"
+    index_path = tmp_path / "state" / "attachment-index.json"
+
+    source = _EscapingAttachmentMailSource(
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                attachments=(AttachmentMeta(filename="report.pdf", size_bytes=100),),
+            ),
+        ),
+        attachments_by_message_id={
+            "1": ("report.pdf",),
+        },
+    )
+
+    with pytest.raises(ValueError, match="Attachment source returned path outside staging directory"):
+        export_all(
+            output_dir=output_dir,
+            state_path=state_path,
+            index_path=index_path,
+            source=source,
+            timezone_mode="utc",
+            with_attachments=True,
+        )
+
+    subject_dir = output_dir / "topic"
+    assert not (subject_dir / _attachment_export_name("1", "report.pdf")).exists()
+    assert not (subject_dir / "2023.11.14-2023.11.14.md").exists()
+    assert not state_path.exists()
+    assert not index_path.exists()
+
+
+
+
+
+def test_export_all_restores_existing_attachment_when_attachment_commit_fails(tmp_path: Path, monkeypatch):
+    output_dir = tmp_path / "out"
+    state_path = tmp_path / "state" / "state.json"
+    index_path = tmp_path / "state" / "attachment-index.json"
+    subject_dir = output_dir / "topic"
+    subject_dir.mkdir(parents=True, exist_ok=True)
+    existing_attachment = subject_dir / _attachment_export_name("1", "report.pdf")
+    existing_attachment.write_text("old attachment", encoding="utf-8")
+
+    source = _AbsoluteAttachmentMailSource(
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                attachments=(AttachmentMeta(filename="report.pdf", size_bytes=100),),
+            ),
+        ),
+        attachments_by_message_id={
+            "1": ("report.pdf",),
+        },
+    )
+
+    original_replace = Path.replace
+
+    def _failing_replace(self: Path, target: Path):
+        if self.name == "report_356a192b.pdf" and Path(target) == existing_attachment:
+            raise OSError("attachment commit failed")
+        return original_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", _failing_replace)
+
+    with pytest.raises(OSError, match="attachment commit failed"):
+        export_all(
+            output_dir=output_dir,
+            state_path=state_path,
+            index_path=index_path,
+            source=source,
+            timezone_mode="utc",
+            with_attachments=True,
+        )
+
+    assert existing_attachment.read_text(encoding="utf-8") == "old attachment"
+    assert not state_path.exists()
+    assert not index_path.exists()
+
+
+
+
+def test_export_all_replaces_old_export_markdown_when_date_range_changes(tmp_path: Path):
+    output_dir = tmp_path / "out"
+    state_path = tmp_path / "state" / "state.json"
+    index_path = tmp_path / "state" / "attachment-index.json"
+    subject_dir = output_dir / "topic"
+    subject_dir.mkdir(parents=True, exist_ok=True)
+    old_export = subject_dir / "2023.11.14-2023.11.15.md"
+    old_export.write_text("old export", encoding="utf-8")
+    markdown_attachment = subject_dir / "notes_deadbeef.md"
+    markdown_attachment.write_text("keep me", encoding="utf-8")
+
+    source = FakeMailSource(
+        mails=(
+            _mail("1", "Topic", "a@example.com", ("b@example.com",), 1_700_000_000),
+        )
+    )
+
+    export_all(
+        output_dir=output_dir,
+        state_path=state_path,
+        index_path=index_path,
+        source=source,
+        timezone_mode="utc",
+    )
+
+    new_export = subject_dir / "2023.11.14-2023.11.14.md"
+    assert new_export.exists()
+    assert not old_export.exists()
+    assert markdown_attachment.read_text(encoding="utf-8") == "keep me"
 
 
 def test_safe_filename_truncates_long_name_with_hash_suffix():

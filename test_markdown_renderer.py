@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from markdown_renderer import GroupedMail, _parse_recipients, render_group_markdown
+from markdown_renderer import AttachmentLink, GroupedMail, _parse_recipients, render_group_markdown
 from subject_grouper import AttachmentMeta, MailLike
 
 
@@ -158,14 +158,75 @@ def test_render_group_markdown_includes_attachment_links_when_provided():
 
     content = render_group_markdown(
         group,
-        attachment_links_by_message_id={"1": ("topic__part1.attachments/1/a.pdf",)},
+        attachment_links_by_message_id={"1": (AttachmentLink(path="topic__part1.attachments/1/a.pdf", display_name="a.pdf"),)},
     )
 
     assert "- Attachment count: 1" in content
     assert "- [a.pdf](topic__part1.attachments/1/a.pdf) (1024 bytes)" in content
 
 
-def test_render_group_markdown_skips_empty_attachment_section():
+def test_render_group_markdown_escapes_attachment_link_destination():
+    group = GroupedMail(
+        group_key="topic__part1",
+        subject="Topic",
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                attachments=(),
+            ),
+        ),
+    )
+
+    content = render_group_markdown(
+        group,
+        attachment_links_by_message_id={
+            "1": (
+                AttachmentLink(
+                    path="files/my report (final).pdf",
+                    display_name="my report (final).pdf",
+                ),
+            )
+        },
+    )
+
+    assert "- [my report (final).pdf](files/my%20report%20%28final%29.pdf)" in content
+
+
+def test_render_group_markdown_escapes_attachment_label_markdown_chars():
+    group = GroupedMail(
+        group_key="topic__part1",
+        subject="Topic",
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                attachments=(),
+            ),
+        ),
+    )
+
+    content = render_group_markdown(
+        group,
+        attachment_links_by_message_id={
+            "1": (
+                AttachmentLink(
+                    path="files/report.pdf",
+                    display_name="name]with[brackets.pdf",
+                ),
+            )
+        },
+    )
+
+    assert "- [name\\]with\\[brackets.pdf](files/report.pdf)" in content
+
+
     group = GroupedMail(
         group_key="topic__part1",
         subject="Topic",

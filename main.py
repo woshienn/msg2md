@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import os
+import re
+import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -9,7 +12,7 @@ from typing import Dict, Iterable, Iterator, Protocol, Tuple
 
 from attachment_fetcher import FetchStats, fetch_attachments
 from attachment_indexer import AttachmentIndex
-from markdown_renderer import GroupedMail, render_group_markdown, _split_embedded_mail_segments
+from markdown_renderer import AttachmentLink, GroupedMail, render_group_markdown, _split_embedded_mail_segments
 from outlook_client import FolderSelectorError, LocalOutlookClient
 from state_store import StateStore
 from subject_grouper import MailLike, group_key, normalize_subject
@@ -33,6 +36,14 @@ class ExportStats:
 
 
 @dataclass(frozen=True)
+class _StagedAttachment:
+    final_path: Path
+    staged_path: Path
+    link: AttachmentLink
+    backup_path: Path | None = None
+
+
+@dataclass(frozen=True)
 class FakeMailSource:
     mails: Tuple[MailLike, ...]
 
@@ -41,7 +52,33 @@ class FakeMailSource:
 
 
 MAX_FILENAME_LEN = 120
-ATTACHMENT_DIR_NAME = "_attachments"
+
+
+def _safe_attachment_filename(name: str) -> str:
+    invalid = '<>:"/\\|?*\n\r\t'
+    base_name = Path(name).name.strip()
+    sanitized = "".join("_" if ch in invalid else ch for ch in base_name)
+    compact = " ".join(sanitized.split()) or "attachment.bin"
+
+    if len(compact) <= MAX_FILENAME_LEN:
+        return compact
+
+    original = Path(compact)
+    suffix = original.suffix[:20]
+    stem = original.stem or "attachment"
+    digest = hashlib.sha1(compact.encode("utf-8")).hexdigest()[:10]
+    keep = max(1, MAX_FILENAME_LEN - len(suffix) - 11)
+    return f"{stem[:keep]}_{digest}{suffix}"
+
+
+def _attachment_export_name(message_id: str, original_name: str) -> str:
+    base = _safe_attachment_filename(original_name)
+    original = Path(base)
+    stem = original.stem or "attachment"
+    suffix = original.suffix
+    digest = hashlib.sha1(message_id.encode("utf-8")).hexdigest()[:8]
+    max_stem_len = max(1, MAX_FILENAME_LEN - len(suffix) - len(digest) - 1)
+    return f"{stem[:max_stem_len]}_{digest}{suffix}"
 
 
 def _safe_filename(name: str) -> str:
@@ -77,11 +114,6 @@ def _day_folder_name(ts: int, *, timezone_mode: str) -> str:
     return datetime.fromtimestamp(ts, tz=tz).strftime("%Y-%m-%d")
 
 
-def _attachment_message_dir_name(message_id: str) -> str:
-    digest = hashlib.sha1(message_id.encode("utf-8")).hexdigest()[:16]
-    return f"m_{digest}"
-
-
 def _rendered_mail_range(mails: Tuple[MailLike, ...], *, timezone_mode: str) -> Tuple[MailLike, ...]:
     sorted_mails = tuple(sorted(mails, key=lambda m: m.sent_ts))
     if len(sorted_mails) != 1:
@@ -96,6 +128,136 @@ def _date_range_md_filename(mails: Tuple[MailLike, ...], *, timezone_mode: str) 
     start = datetime.fromtimestamp(start_ts, tz=tz).strftime("%Y.%m.%d")
     end = datetime.fromtimestamp(end_ts, tz=tz).strftime("%Y.%m.%d")
     return f"{start}-{end}.md"
+
+
+def _existing_export_markdown_files(subject_dir: Path, current_filename: str) -> tuple[Path, ...]:
+    export_name_re = re.compile(r"^\d{4}\.\d{2}\.\d{2}-\d{4}\.\d{2}\.\d{2}\.md$")
+    return tuple(
+        path
+        for path in subject_dir.iterdir()
+        if path.is_file() and export_name_re.fullmatch(path.name) and path.name != current_filename
+    )
+
+
+def _write_text_atomically(file_path: Path, content: str) -> None:
+    file_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(dir=file_path.parent, prefix=f".{file_path.name}.", suffix=".tmp")
+    temp_path = Path(temp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+        temp_path.replace(file_path)
+    except Exception:
+        try:
+            temp_path.unlink(missing_ok=True)
+        finally:
+            raise
+
+
+
+
+def _unlink_if_exists(path: Path) -> None:
+    path.unlink(missing_ok=True)
+
+
+def _validate_saved_attachment_path(path: Path, staging_dir: Path) -> Path:
+    resolved = path.resolve()
+    try:
+        resolved.relative_to(staging_dir.resolve())
+    except ValueError as exc:
+        raise ValueError("Attachment source returned path outside staging directory") from exc
+    return resolved
+
+
+def _backup_path_for(final_path: Path) -> Path:
+    return final_path.parent / f".{final_path.name}.bak"
+
+
+def _commit_staged_attachments(staged_files: tuple[_StagedAttachment, ...]) -> tuple[_StagedAttachment, ...]:
+    committed: list[_StagedAttachment] = []
+    try:
+        for staged in staged_files:
+            backup_path = _backup_path_for(staged.final_path)
+            _unlink_if_exists(backup_path)
+            current = _StagedAttachment(
+                final_path=staged.final_path,
+                staged_path=staged.staged_path,
+                link=staged.link,
+                backup_path=None,
+            )
+            if staged.final_path.exists():
+                staged.final_path.replace(backup_path)
+                current = _StagedAttachment(
+                    final_path=staged.final_path,
+                    staged_path=staged.staged_path,
+                    link=staged.link,
+                    backup_path=backup_path,
+                )
+            committed.append(current)
+            staged.staged_path.replace(staged.final_path)
+        return tuple(committed)
+    except Exception:
+        for staged in reversed(committed):
+            _unlink_if_exists(staged.final_path)
+            if staged.backup_path is not None and staged.backup_path.exists():
+                staged.backup_path.replace(staged.final_path)
+        raise
+
+
+def _finalize_staged_attachments(staged_files: tuple[_StagedAttachment, ...]) -> None:
+    for staged in staged_files:
+        if staged.backup_path is not None:
+            _unlink_if_exists(staged.backup_path)
+
+
+def _rollback_staged_attachments(staged_files: tuple[_StagedAttachment, ...]) -> None:
+    for staged in staged_files:
+        _unlink_if_exists(staged.final_path)
+        if staged.backup_path is not None and staged.backup_path.exists():
+            staged.backup_path.replace(staged.final_path)
+
+
+
+
+def _stage_attachment_links(
+    mails: tuple[MailLike, ...],
+    *,
+    attachment_source: AttachmentSource,
+    subject_dir: Path,
+    staging_dir: Path,
+) -> tuple[dict[str, tuple[AttachmentLink, ...]], tuple[_StagedAttachment, ...], int]:
+    attachment_links: dict[str, tuple[AttachmentLink, ...]] = {}
+    staged_files: list[_StagedAttachment] = []
+    downloaded = 0
+
+    for mail in mails:
+        saved = attachment_source.save_attachments(mail.message_id, staging_dir)
+        downloaded += len(saved)
+        if not saved:
+            continue
+
+        links: list[AttachmentLink] = []
+        for path in saved:
+            source_path = path if path.is_absolute() else staging_dir / path
+            source_resolved = _validate_saved_attachment_path(source_path, staging_dir)
+            target_name = _attachment_export_name(mail.message_id, source_resolved.name)
+            final_path = subject_dir / target_name
+            staged_path = staging_dir / target_name
+            if source_resolved != staged_path:
+                _unlink_if_exists(staged_path)
+                source_resolved.replace(staged_path)
+            link = AttachmentLink(path=target_name, display_name=source_resolved.name)
+            links.append(link)
+            staged_files.append(
+                _StagedAttachment(
+                    final_path=final_path,
+                    staged_path=staged_path,
+                    link=link,
+                )
+            )
+        attachment_links[mail.message_id] = tuple(links)
+
+    return attachment_links, tuple(staged_files), downloaded
 
 
 def export_all(
@@ -156,33 +318,49 @@ def export_all(
         subject = normalize_subject(sorted_mails[0].subject)
         subject_dir = output_dir / _safe_filename(key)
         subject_dir.mkdir(parents=True, exist_ok=True)
-        resolved_subject_dir = subject_dir.resolve()
 
-        attachment_links: Dict[str, Tuple[str, ...]] = {}
+        attachment_links: Dict[str, Tuple[AttachmentLink, ...]] = {}
+        staged_attachments: tuple[_StagedAttachment, ...] = ()
+        rendered_mails = _rendered_mail_range(sorted_mails, timezone_mode=timezone_mode)
+        export_filename = _date_range_md_filename(rendered_mails, timezone_mode=timezone_mode)
 
         if with_attachments and attachment_source is not None:
-            attachment_root = subject_dir / ATTACHMENT_DIR_NAME
-            for mail in sorted_mails:
-                message_dir = (attachment_root / _attachment_message_dir_name(mail.message_id)).resolve()
-                saved = attachment_source.save_attachments(mail.message_id, message_dir)
-                attachments_downloaded += len(saved)
-                if saved:
-                    attachment_links[mail.message_id] = tuple(
-                        str((path if path.is_absolute() else message_dir / path).resolve().relative_to(resolved_subject_dir)).replace("\\", "/")
-                        for path in saved
-                    )
+            with tempfile.TemporaryDirectory(dir=subject_dir, prefix=".attachments_tmp_") as staging_root:
+                staging_dir = Path(staging_root)
+                attachment_links, prepared_attachments, downloaded = _stage_attachment_links(
+                    sorted_mails,
+                    attachment_source=attachment_source,
+                    subject_dir=subject_dir,
+                    staging_dir=staging_dir,
+                )
+                attachments_downloaded += downloaded
 
-        payload = GroupedMail(group_key=key, subject=subject, mails=sorted_mails)
-        rendered_mails = _rendered_mail_range(sorted_mails, timezone_mode=timezone_mode)
-        content = render_group_markdown(
-            payload,
-            timezone_mode=timezone_mode,
-            attachment_links_by_message_id=attachment_links,
-        )
-        for old_md in subject_dir.glob("*.md"):
+                payload = GroupedMail(group_key=key, subject=subject, mails=sorted_mails)
+                content = render_group_markdown(
+                    payload,
+                    timezone_mode=timezone_mode,
+                    attachment_links_by_message_id=attachment_links,
+                )
+                file_path = subject_dir / export_filename
+                committed_attachments = _commit_staged_attachments(prepared_attachments)
+                try:
+                    _write_text_atomically(file_path, content)
+                except Exception:
+                    _rollback_staged_attachments(committed_attachments)
+                    raise
+                _finalize_staged_attachments(committed_attachments)
+        else:
+            payload = GroupedMail(group_key=key, subject=subject, mails=sorted_mails)
+            content = render_group_markdown(
+                payload,
+                timezone_mode=timezone_mode,
+                attachment_links_by_message_id=attachment_links,
+            )
+            file_path = subject_dir / export_filename
+            _write_text_atomically(file_path, content)
+
+        for old_md in _existing_export_markdown_files(subject_dir, export_filename):
             old_md.unlink()
-        file_path = subject_dir / _date_range_md_filename(rendered_mails, timezone_mode=timezone_mode)
-        file_path.write_text(content, encoding="utf-8")
         files_written += 1
 
     store.mark_processed_many((message_id, key) for message_id, key, _ in pending_index_rows)

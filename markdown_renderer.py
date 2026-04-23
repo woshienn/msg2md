@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import quote
 import re
 from typing import Mapping, NamedTuple, Tuple
 
@@ -12,6 +14,12 @@ from subject_grouper import MailLike
 class _SeenBody(NamedTuple):
     original: str
     normalized: str
+
+
+@dataclass(frozen=True)
+class AttachmentLink:
+    path: str
+    display_name: str
 
 
 @dataclass(frozen=True)
@@ -769,7 +777,15 @@ def _render_body(
     return (["### Body", trimmed_duplicate], history_trimmed_body, normalized_body)
 
 
-def _attachment_lines(mail: MailLike, links: tuple[str, ...]) -> list[str]:
+def _encode_markdown_link_path(path: str) -> str:
+    return quote(path, safe="/-_.~")
+
+
+def _escape_markdown_link_label(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("]", "\\]").replace("[", "\\[")
+
+
+def _attachment_lines(mail: MailLike, links: tuple[AttachmentLink, ...]) -> list[str]:
     if not mail.attachments and not links:
         return []
 
@@ -781,15 +797,18 @@ def _attachment_lines(mail: MailLike, links: tuple[str, ...]) -> list[str]:
         link = links[index] if index < len(links) else None
 
         if attachment is not None and link is not None:
-            lines.append(f"- [{attachment.filename}]({link}) ({attachment.size_bytes} bytes)")
+            lines.append(
+                f"- [{_escape_markdown_link_label(attachment.filename)}]({_encode_markdown_link_path(link.path)}) ({attachment.size_bytes} bytes)"
+            )
             continue
 
         if attachment is not None:
-            lines.append(f"- {attachment.filename} ({attachment.size_bytes} bytes)")
+            lines.append(f"- {_escape_markdown_link_label(attachment.filename)} ({attachment.size_bytes} bytes)")
             continue
 
-        fallback_name = link.split("/")[-1] if link else "attachment"
-        lines.append(f"- [{fallback_name}]({link})")
+        display_name = _escape_markdown_link_label(link.display_name) if link is not None else "attachment"
+        link_path = _encode_markdown_link_path(link.path) if link is not None else ""
+        lines.append(f"- [{display_name}]({link_path})")
 
     return lines
 
@@ -798,7 +817,7 @@ def render_group_markdown(
     group: GroupedMail,
     *,
     timezone_mode: str = "local",
-    attachment_links_by_message_id: Mapping[str, tuple[str, ...]] | None = None,
+    attachment_links_by_message_id: Mapping[str, tuple[AttachmentLink, ...]] | None = None,
 ) -> str:
     sorted_mails = tuple(sorted(group.mails, key=lambda m: m.sent_ts, reverse=True))
     if len(sorted_mails) == 1:
