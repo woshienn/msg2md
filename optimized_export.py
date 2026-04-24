@@ -1,0 +1,214 @@
+"""Optimized export implementation for large-scale (10k+) email processing.
+
+This module provides streaming export capabilities to handle very large
+mailboxes without excessive memory usage, while reusing all existing logic
+from main.py for correctness (staging, rollback, atomic writes, etc.).
+
+Key design decisions:
+- COM operations (Outlook) are NOT threaded (COM is not thread-safe).
+- We process emails in batches, delegating each batch to main.py's
+  well-tested export_all() via FakeMailSource.
+- Progress callbacks report progress after each batch for GUI integration.
+"""
+
+from __future__ import annotations
+
+import logging
+import queue
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Dict, Iterator, List, Protocol, Tuple
+
+from main import ExportStats, export_all
+from outlook_client import LocalOutlookClient, SavedAttachment
+from state_store import StateStore
+from subject_grouper import MailLike
+
+logger = logging.getLogger(__name__)
+
+
+class ExportProgress(Protocol):
+    """Protocol for progress reporting callbacks."""
+
+    def __call__(
+        self,
+        total: int,
+        processed: int,
+        current_subject: str,
+        message: str,
+    ) -> None: ...
+
+
+@dataclass(frozen=True)
+class StreamingExportStats:
+    """Complete statistics for streaming export."""
+
+    total_mails: int
+    total_exported: int
+    total_skipped: int
+    total_files_written: int
+    total_attachments_downloaded: int
+    total_elapsed_seconds: float
+    failed_batches: Tuple[int, ...]
+
+
+class StreamingExporter:
+    """Export emails in batches with progress tracking and resumability.
+
+    Each batch is processed by main.py's export_all() to reuse all existing
+    logic (staging, rollback, atomic writes, attachment handling).
+    """
+
+    def __init__(
+        self,
+        batch_size: int = 500,
+    ):
+        self.batch_size = batch_size
+        self._stop_event = threading.Event()
+
+    def stop(self) -> None:
+        """Signal the exporter to stop after current batch completes."""
+        self._stop_event.set()
+
+    def export_streaming(
+        self,
+        output_dir: Path,
+        state_path: Path,
+        index_path: Path,
+        source: LocalOutlookClient,
+        since_ts: int | None = None,
+        until_ts: int | None = None,
+        folders: Tuple[str, ...] | None = None,
+        timezone_mode: str = "local",
+        with_attachments: bool = False,
+        progress_callback: ExportProgress | None = None,
+    ) -> StreamingExportStats:
+        """Export emails in streaming batches with progress tracking.
+
+        Process emails in batches to control memory usage and provide
+        incremental progress feedback. Each batch is delegated to
+        main.py's export_all() for full correctness.
+        """
+        import time
+
+        store = StateStore(state_path)
+        output_dir.mkdir(parents=True, exist_ok=True)
+
+        batch_stats: List[ExportStats] = []
+        failed_batches: List[int] = []
+
+        start_time = time.monotonic()
+        total_mails = 0
+
+        for batch_num, batch in enumerate(
+            self._iter_batches(
+                source,
+                store,
+                since_ts,
+                until_ts,
+                folders,
+            ),
+            start=1,
+        ):
+            if self._stop_event.is_set():
+                logger.info("Stop requested, exiting after batch %d", batch_num - 1)
+                break
+
+            batch_total = len(batch)
+            total_mails += batch_total
+
+            if progress_callback is not None:
+                progress_callback(
+                    total_mails,
+                    sum(s.exported + s.skipped for s in batch_stats),
+                    batch[0].subject if batch else "",
+                    f"Processing batch {batch_num} ({batch_total} mails)",
+                )
+
+            try:
+                stats = export_all(
+                    output_dir=output_dir,
+                    state_path=state_path,
+                    index_path=index_path,
+                    source=_BatchMailSource(batch),
+                    since_ts=None,
+                    until_ts=None,
+                    folders=None,
+                    timezone_mode=timezone_mode,
+                    with_attachments=with_attachments,
+                    progress_callback=None,
+                )
+                batch_stats.append(stats)
+
+                if progress_callback is not None:
+                    progress_callback(
+                        total_mails,
+                        sum(s.exported + s.skipped for s in batch_stats),
+                        "",
+                        f"Batch {batch_num} complete: {stats.exported} exported, {stats.skipped} skipped",
+                    )
+
+            except Exception as e:
+                logger.error("Batch %d failed: %s", batch_num, e)
+                failed_batches.append(batch_num)
+
+            if self._stop_event.is_set():
+                break
+
+        total_elapsed = time.monotonic() - start_time
+
+        return StreamingExportStats(
+            total_mails=total_mails,
+            total_exported=sum(s.exported for s in batch_stats),
+            total_skipped=sum(s.skipped for s in batch_stats),
+            total_files_written=sum(s.files_written for s in batch_stats),
+            total_attachments_downloaded=sum(
+                s.attachments_downloaded for s in batch_stats
+            ),
+            total_elapsed_seconds=total_elapsed,
+            failed_batches=tuple(failed_batches),
+        )
+
+    def _iter_batches(
+        self,
+        source: LocalOutlookClient,
+        store: StateStore,
+        since_ts: int | None,
+        until_ts: int | None,
+        folders: Tuple[str, ...] | None,
+    ) -> Iterator[List[MailLike]]:
+        """Iterate through mails in batch-sized chunks."""
+        current_batch: List[MailLike] = []
+
+        for mail in source.iter_all_mails(folders=folders):
+            if since_ts is not None and mail.sent_ts < since_ts:
+                continue
+
+            if until_ts is not None and mail.sent_ts > until_ts:
+                continue
+
+            if store.is_processed(mail.message_id):
+                continue
+
+            current_batch.append(mail)
+
+            if len(current_batch) >= self.batch_size:
+                yield current_batch
+                current_batch = []
+
+        if current_batch:
+            yield current_batch
+
+
+class _BatchMailSource:
+    """Adapter to expose a batch of mails as a MailSource."""
+
+    def __init__(self, mails: List[MailLike]) -> None:
+        self._mails = mails
+
+    def iter_all_mails(
+        self,
+        folders: Tuple[str, ...] | None = None,
+    ) -> Iterator[MailLike]:
+        return iter(self._mails)

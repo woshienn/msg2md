@@ -1,0 +1,169 @@
+"""Tests for optimized streaming export."""
+
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+from main import FakeMailSource
+from optimized_export import StreamingExporter
+from subject_grouper import MailLike
+
+
+@pytest.fixture
+def make_mail():
+    def _make(idx, subject="Test"):
+        return MailLike(
+            message_id=f"msg{idx}",
+            subject=subject,
+            sender="a@example.com",
+            recipients=("b@example.com",),
+            sent_ts=datetime(2026, 4, 1, tzinfo=timezone.utc).timestamp() + idx,
+            cc_recipients=(),
+            attachments=(),
+            body_text=f"Body {idx}",
+            body_html=f"<p>Body {idx}</p>",
+        )
+    return _make
+
+
+class TestStreamingExporter:
+    def test_processes_all_mails_in_single_batch(self, tmp_path, make_mail):
+        # Give each mail a different subject so they go into separate groups
+        mails = tuple(make_mail(i, subject=f"Subject {i}") for i in range(3))
+        output_dir = tmp_path / "out"
+        state_path = tmp_path / "state.json"
+        index_path = tmp_path / "index.json"
+
+        exporter = StreamingExporter(batch_size=10)
+        stats = exporter.export_streaming(
+            output_dir=output_dir,
+            state_path=state_path,
+            index_path=index_path,
+            source=FakeMailSource(mails),
+        )
+
+        assert stats.total_mails == 3
+        assert stats.total_exported == 3
+        assert stats.total_files_written == 3
+
+    def test_splits_into_multiple_batches(self, tmp_path, make_mail):
+        mails = tuple(make_mail(i) for i in range(5))
+        output_dir = tmp_path / "out"
+        state_path = tmp_path / "state.json"
+        index_path = tmp_path / "index.json"
+
+        exporter = StreamingExporter(batch_size=2)
+        stats = exporter.export_streaming(
+            output_dir=output_dir,
+            state_path=state_path,
+            index_path=index_path,
+            source=FakeMailSource(mails),
+        )
+
+        assert stats.total_mails == 5
+        assert stats.total_exported == 5
+
+    def test_respects_state_and_skips_processed(self, tmp_path, make_mail):
+        mails = tuple(make_mail(i) for i in range(3))
+        output_dir = tmp_path / "out"
+        state_path = tmp_path / "state.json"
+        index_path = tmp_path / "index.json"
+
+        # First export
+        exporter = StreamingExporter(batch_size=10)
+        stats1 = exporter.export_streaming(
+            output_dir=output_dir,
+            state_path=state_path,
+            index_path=index_path,
+            source=FakeMailSource(mails),
+        )
+        assert stats1.total_exported == 3
+
+        # Second export - already-processed mails are filtered out before
+        # reaching export_all, so total_mails is 0 (not counted as skipped)
+        exporter2 = StreamingExporter(batch_size=10)
+        stats2 = exporter2.export_streaming(
+            output_dir=output_dir,
+            state_path=state_path,
+            index_path=index_path,
+            source=FakeMailSource(mails),
+        )
+        assert stats2.total_mails == 0
+        assert stats2.total_exported == 0
+        assert stats2.total_skipped == 0
+
+    def test_progress_callback_receives_updates(self, tmp_path, make_mail):
+        mails = tuple(make_mail(i) for i in range(4))
+        output_dir = tmp_path / "out"
+        state_path = tmp_path / "state.json"
+        index_path = tmp_path / "index.json"
+
+        calls = []
+
+        def callback(total, processed, current_subject, message):
+            calls.append((total, processed, message))
+
+        exporter = StreamingExporter(batch_size=2)
+        stats = exporter.export_streaming(
+            output_dir=output_dir,
+            state_path=state_path,
+            index_path=index_path,
+            source=FakeMailSource(mails),
+            progress_callback=callback,
+        )
+
+        assert stats.total_mails == 4
+        # Should have batch start + batch complete for each batch
+        assert len(calls) >= 4
+
+    def test_stop_halts_after_current_batch(self, tmp_path, make_mail):
+        mails = tuple(make_mail(i) for i in range(100))
+        output_dir = tmp_path / "out"
+        state_path = tmp_path / "state.json"
+        index_path = tmp_path / "index.json"
+
+        exporter = StreamingExporter(batch_size=10)
+        exporter.stop()  # Stop before starting
+
+        stats = exporter.export_streaming(
+            output_dir=output_dir,
+            state_path=state_path,
+            index_path=index_path,
+            source=FakeMailSource(mails),
+        )
+
+        # Should process 0 batches because stop was called before start
+        assert stats.total_mails == 0
+
+    def test_respects_date_filters(self, tmp_path, make_mail):
+        early = make_mail(0)
+        late = MailLike(
+            message_id="msg1",
+            subject="Late",
+            sender="a@example.com",
+            recipients=("b@example.com",),
+            sent_ts=datetime(2026, 6, 1, tzinfo=timezone.utc).timestamp(),
+            cc_recipients=(),
+            attachments=(),
+            body_text="Late",
+            body_html="<p>Late</p>",
+        )
+        mails = (early, late)
+        output_dir = tmp_path / "out"
+        state_path = tmp_path / "state.json"
+        index_path = tmp_path / "index.json"
+
+        since_ts = int(datetime(2026, 5, 1, tzinfo=timezone.utc).timestamp())
+
+        exporter = StreamingExporter(batch_size=10)
+        stats = exporter.export_streaming(
+            output_dir=output_dir,
+            state_path=state_path,
+            index_path=index_path,
+            source=FakeMailSource(mails),
+            since_ts=since_ts,
+        )
+
+        assert stats.total_mails == 1
+        assert stats.total_exported == 1

@@ -8,7 +8,7 @@ import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, Iterable, Iterator, Protocol, Tuple
+from typing import Callable, Dict, Iterable, Iterator, Protocol, Tuple
 
 from attachment_fetcher import FetchStats, fetch_attachments
 from attachment_indexer import AttachmentIndex
@@ -154,8 +154,6 @@ def _write_text_atomically(file_path: Path, content: str) -> None:
             raise
 
 
-
-
 def _unlink_if_exists(path: Path) -> None:
     path.unlink(missing_ok=True)
 
@@ -217,8 +215,6 @@ def _rollback_staged_attachments(staged_files: tuple[_StagedAttachment, ...]) ->
             staged.backup_path.replace(staged.final_path)
 
 
-
-
 def _stage_attachment_links(
     mails: tuple[MailLike, ...],
     *,
@@ -271,6 +267,10 @@ def _stage_attachment_links(
     return attachment_links, tuple(staged_files), downloaded
 
 
+class ExportProgress(Protocol):
+    def __call__(self, total: int, processed: int, current_subject: str, message: str) -> None: ...
+
+
 def export_all(
     output_dir: Path,
     state_path: Path,
@@ -281,6 +281,7 @@ def export_all(
     folders: Tuple[str, ...] | None = None,
     timezone_mode: str = "local",
     with_attachments: bool = False,
+    progress_callback: ExportProgress | None = None,
 ) -> ExportStats:
     store = StateStore(state_path)
     index = AttachmentIndex(index_path)
@@ -324,7 +325,8 @@ def export_all(
     attachments_downloaded = 0
     attachment_source = source if with_attachments and hasattr(source, "save_attachments") else None
 
-    for key, mails in grouped.items():
+    total_groups = len(grouped)
+    for group_index, (key, mails) in enumerate(grouped.items(), start=1):
         sorted_mails = tuple(sorted(mails, key=lambda m: m.sent_ts))
         subject = normalize_subject(sorted_mails[0].subject)
         subject_dir = output_dir / _safe_filename(key)
@@ -334,6 +336,14 @@ def export_all(
         staged_attachments: tuple[_StagedAttachment, ...] = ()
         rendered_mails = _rendered_mail_range(sorted_mails, timezone_mode=timezone_mode)
         export_filename = _date_range_md_filename(rendered_mails, timezone_mode=timezone_mode)
+
+        if progress_callback is not None:
+            progress_callback(
+                total_groups,
+                group_index - 1,
+                subject,
+                f"Processing {subject} ({group_index}/{total_groups})",
+            )
 
         if with_attachments and attachment_source is not None:
             with tempfile.TemporaryDirectory(dir=subject_dir, prefix=".attachments_tmp_") as staging_root:
@@ -376,6 +386,14 @@ def export_all(
 
     store.mark_processed_many((message_id, key) for message_id, key, _ in pending_index_rows)
     index.add_messages(pending_index_rows)
+
+    if progress_callback is not None:
+        progress_callback(
+            total_groups,
+            total_groups,
+            "",
+            f"Export complete: {exported} mails, {files_written} files",
+        )
 
     return ExportStats(
         total=total,
