@@ -16,6 +16,8 @@ Implemented:
 - Windows local Outlook client (win32com) for mail traversal
 - On-demand attachment download by `message-id` or `subject-file`
 - Optional in-export attachment download beside each subject markdown export with stable hashed filenames
+- **Windows GUI** (tkinter) for visual export with real-time progress
+- **Streaming batch export** for large mailboxes (1000+ emails) with controlled memory usage
 
 ## Requirements
 
@@ -190,6 +192,54 @@ For single top-level mails, the renderer can also expand structured embedded Out
 - `### Attachments` is only emitted when attachments exist for that mail section
 
 These guards are designed to reduce false positives when normal body text contains words like `From:`.
+
+## Windows GUI
+
+Launch the GUI from the command line:
+
+```bash
+python3 -m gui
+```
+
+Or double-click `gui_launcher.py` on Windows.
+
+GUI features:
+- Browse for output directory
+- Date range filtering (optional)
+- Folder selection (optional, one per line)
+- Timezone mode (local / UTC)
+- Export attachments toggle
+- **Streaming mode** toggle (recommended for 1000+ emails)
+- Real-time progress bar and log output
+- Start / Stop controls
+
+The GUI runs export in a background thread so the interface stays responsive. Stop gracefully halts after the current batch completes.
+
+## Streaming Export (Large Mailboxes)
+
+For mailboxes with thousands of emails, use streaming mode to control memory usage and get incremental progress feedback.
+
+```python
+from optimized_export import StreamingExporter
+from outlook_client import LocalOutlookClient
+
+exporter = StreamingExporter(batch_size=500)
+stats = exporter.export_streaming(
+    output_dir=Path("./exports/md"),
+    state_path=Path("./exports/state/state.json"),
+    index_path=Path("./exports/state/attachment-index.json"),
+    source=LocalOutlookClient(),
+    progress_callback=lambda total, processed, subject, msg: print(msg),
+)
+print(f"Exported {stats.total_exported} mails in {stats.total_elapsed_seconds:.1f}s")
+```
+
+Streaming mode:
+- Processes emails in configurable batches (default 500)
+- Delegates each batch to `main.py`'s well-tested `export_all()` for full correctness
+- Saves incremental state after each batch
+- Supports stop/resume
+- Reports real-time progress via callback
 
 ## Fetch attachments on demand
 
