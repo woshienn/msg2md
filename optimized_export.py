@@ -95,11 +95,14 @@ class StreamingExporter:
         store = StateStore(state_path)
         output_dir.mkdir(parents=True, exist_ok=True)
 
-        batch_stats: List[ExportStats] = []
         failed_batches: List[int] = []
 
         start_time = time.monotonic()
         total_mails = 0
+        total_exported = 0
+        total_skipped = 0
+        total_files_written = 0
+        total_attachments_downloaded = 0
 
         for batch_num, batch in enumerate(
             self._iter_batches(
@@ -120,8 +123,8 @@ class StreamingExporter:
 
             if progress_callback is not None:
                 progress_callback(
-                    total_mails,
-                    sum(s.exported + s.skipped for s in batch_stats),
+                    0,
+                    total_exported + total_skipped,
                     batch[0].subject if batch else "",
                     f"Processing batch {batch_num} ({batch_total} mails)",
                 )
@@ -139,12 +142,15 @@ class StreamingExporter:
                     with_attachments=with_attachments,
                     progress_callback=None,
                 )
-                batch_stats.append(stats)
+                total_exported += stats.exported
+                total_skipped += stats.skipped
+                total_files_written += stats.files_written
+                total_attachments_downloaded += stats.attachments_downloaded
 
                 if progress_callback is not None:
                     progress_callback(
-                        total_mails,
-                        sum(s.exported + s.skipped for s in batch_stats),
+                        0,
+                        total_exported + total_skipped,
                         "",
                         f"Batch {batch_num} complete: {stats.exported} exported, {stats.skipped} skipped",
                     )
@@ -160,12 +166,10 @@ class StreamingExporter:
 
         return StreamingExportStats(
             total_mails=total_mails,
-            total_exported=sum(s.exported for s in batch_stats),
-            total_skipped=sum(s.skipped for s in batch_stats),
-            total_files_written=sum(s.files_written for s in batch_stats),
-            total_attachments_downloaded=sum(
-                s.attachments_downloaded for s in batch_stats
-            ),
+            total_exported=total_exported,
+            total_skipped=total_skipped,
+            total_files_written=total_files_written,
+            total_attachments_downloaded=total_attachments_downloaded,
             total_elapsed_seconds=total_elapsed,
             failed_batches=tuple(failed_batches),
         )

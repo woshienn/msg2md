@@ -35,6 +35,7 @@ class Msg2mdApp:
         self._progress_queue: queue.Queue[ProgressMessage] = queue.Queue(maxsize=100)
         self._complete_queue: queue.Queue[CompleteMessage] = queue.Queue(maxsize=1)
         self._poll_after_id: str | None = None
+        self._progress_mode: str = "determinate"
 
         self._build_ui()
         self._check_platform()
@@ -210,6 +211,7 @@ class Msg2mdApp:
 
         self._btn_start.configure(state="disabled")
         self._btn_stop.configure(state="normal")
+        self._set_progress_mode("determinate")
         self._progress_bar["value"] = 0
         self._var_progress.set("Starting export...")
         self._log("Starting export...")
@@ -224,12 +226,21 @@ class Msg2mdApp:
             timezone_mode=self._var_timezone.get(),
             with_attachments=self._var_with_attachments.get(),
             use_streaming=self._var_use_streaming.get(),
-            batch_size=500,
+            batch_size=1000,
             progress_queue=self._progress_queue,
             complete_queue=self._complete_queue,
         )
         self._worker.start()
         self._poll_progress()
+
+    def _set_progress_mode(self, mode: str) -> None:
+        if self._progress_mode == mode:
+            return
+        self._progress_bar.stop()
+        self._progress_bar.configure(mode=mode)
+        if mode == "indeterminate":
+            self._progress_bar.start(10)
+        self._progress_mode = mode
 
     def _stop_export(self) -> None:
         if self._worker is not None:
@@ -247,9 +258,12 @@ class Msg2mdApp:
 
             self._var_progress.set(msg.message)
             self._status_bar.configure(text=msg.message)
-            if msg.total > 0:
-                pct = (msg.processed / msg.total) * 100
+            if msg.determinate and msg.total > 0:
+                self._set_progress_mode("determinate")
+                pct = min(100, (msg.processed / msg.total) * 100)
                 self._progress_bar["value"] = pct
+            else:
+                self._set_progress_mode("indeterminate")
             self._log(msg.message)
 
         # Check for completion
@@ -267,11 +281,13 @@ class Msg2mdApp:
         self._btn_stop.configure(state="disabled")
 
         if complete.error is not None:
+            self._set_progress_mode("determinate")
             self._var_progress.set("Export failed")
             self._status_bar.configure(text="Export failed")
             self._log(f"ERROR: {complete.error}")
             messagebox.showerror("Export Failed", complete.error)
         elif complete.stats is not None:
+            self._set_progress_mode("determinate")
             stats = complete.stats
             summary = (
                 f"Export complete!\n\n"
@@ -291,6 +307,7 @@ class Msg2mdApp:
             self._progress_bar["value"] = 100
             messagebox.showinfo("Export Complete", summary)
         else:
+            self._set_progress_mode("determinate")
             self._var_progress.set("Export stopped")
             self._status_bar.configure(text="Export stopped")
             self._log("Export stopped")

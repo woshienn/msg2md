@@ -27,6 +27,7 @@ class ProgressMessage:
     processed: int
     current_subject: str
     message: str
+    determinate: bool = True
 
 
 @dataclass(frozen=True)
@@ -98,6 +99,7 @@ class ExportWorker(threading.Thread):
                             processed=processed,
                             current_subject=current_subject,
                             message=message,
+                            determinate=total > 0,
                         )
                     )
                 except queue.Full:

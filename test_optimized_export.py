@@ -129,8 +129,14 @@ class TestStreamingExporter:
         )
 
         assert stats.total_mails == 4
-        # Should have batch start + batch complete for each batch
         assert len(calls) >= 4
+        assert all(total == 0 for total, _, _ in calls)
+        processed_values = [processed for _, processed, _ in calls]
+        assert processed_values == sorted(processed_values)
+        assert processed_values[0] == 0
+        assert processed_values[-1] == 4
+        assert any("Processing batch" in message for _, _, message in calls)
+        assert any("Batch" in message and "complete" in message for _, _, message in calls)
 
     def test_stop_halts_after_current_batch(self, tmp_path, make_mail):
         mails = tuple(make_mail(i) for i in range(100))

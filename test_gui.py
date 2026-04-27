@@ -41,11 +41,13 @@ class TestProgressMessage:
             processed=50,
             current_subject="Test Subject",
             message="Processing...",
+            determinate=True,
         )
         assert msg.total == 100
         assert msg.processed == 50
         assert msg.current_subject == "Test Subject"
         assert msg.message == "Processing..."
+        assert msg.determinate is True
 
 
 class TestCompleteMessage:
