@@ -93,7 +93,7 @@ class Msg2mdApp:
             frame_options, text="UTC", variable=self._var_timezone, value="utc"
         ).grid(row=0, column=1, sticky="w", padx=(10, 0))
 
-        self._var_with_attachments = tk.BooleanVar(value=False)
+        self._var_with_attachments = tk.BooleanVar(value=True)
         ttk.Checkbutton(
             frame_options,
             text="Export attachments",
