@@ -131,7 +131,7 @@ class StreamingExporter:
                     output_dir=output_dir,
                     state_path=state_path,
                     index_path=index_path,
-                    source=_BatchMailSource(batch),
+                    source=_BatchMailSource(source, batch),
                     since_ts=None,
                     until_ts=None,
                     folders=None,
@@ -204,7 +204,8 @@ class StreamingExporter:
 class _BatchMailSource:
     """Adapter to expose a batch of mails as a MailSource."""
 
-    def __init__(self, mails: List[MailLike]) -> None:
+    def __init__(self, source: LocalOutlookClient, mails: List[MailLike]) -> None:
+        self._source = source
         self._mails = mails
 
     def iter_all_mails(
@@ -212,3 +213,6 @@ class _BatchMailSource:
         folders: Tuple[str, ...] | None = None,
     ) -> Iterator[MailLike]:
         return iter(self._mails)
+
+    def save_attachments(self, message_id: str, output_dir: Path) -> Tuple[SavedAttachment, ...]:
+        return self._source.save_attachments(message_id, output_dir)

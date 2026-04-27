@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from main import FakeMailSource
+from main import FakeMailSource, _attachment_export_name
 from optimized_export import StreamingExporter
 from subject_grouper import MailLike
 
@@ -25,6 +25,21 @@ def make_mail():
             body_html=f"<p>Body {idx}</p>",
         )
     return _make
+
+
+class _AttachmentCapableSource(FakeMailSource):
+    def __init__(self, mails, names):
+        super().__init__(mails)
+        self._names = names
+
+    def save_attachments(self, message_id, output_dir):
+        names = self._names.get(message_id, ())
+        saved = []
+        for name in names:
+            path = output_dir / name
+            path.write_bytes(b"pdf")
+            saved.append(path)
+        return tuple(saved)
 
 
 class TestStreamingExporter:
@@ -135,6 +150,36 @@ class TestStreamingExporter:
 
         # Should process 0 batches because stop was called before start
         assert stats.total_mails == 0
+
+    def test_streaming_with_attachments_exports_files(self, tmp_path, make_mail):
+        mail = make_mail(1, subject="With Attachment")
+        output_dir = tmp_path / "out"
+        state_path = tmp_path / "state.json"
+        index_path = tmp_path / "index.json"
+
+        attachment_name = "invoice.pdf"
+
+        source = _AttachmentCapableSource(
+            mails=(mail,),
+            names={mail.message_id: (attachment_name,)},
+        )
+
+        exporter = StreamingExporter(batch_size=10)
+        stats = exporter.export_streaming(
+            output_dir=output_dir,
+            state_path=state_path,
+            index_path=index_path,
+            source=source,
+            with_attachments=True,
+        )
+
+        expected_name = _attachment_export_name(mail.message_id, attachment_name)
+        exported_attachment_paths = tuple(output_dir.rglob(expected_name))
+
+        assert stats.total_exported == 1
+        assert stats.total_attachments_downloaded == 1
+        assert len(exported_attachment_paths) == 1
+        assert exported_attachment_paths[0].is_file()
 
     def test_respects_date_filters(self, tmp_path, make_mail):
         early = make_mail(0)
