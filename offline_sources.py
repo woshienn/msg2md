@@ -95,6 +95,12 @@ def _coerce_bytes(value: Any) -> bytes:
     return bytes(value)
 
 
+def _is_msg_file(path: Path) -> bool:
+    return path.is_file() and path.suffix.lower() == ".msg"
+
+
+@dataclass(frozen=True)
+class _MsgAttachmentRef:
     msg_path: Path
     index: int
     filename: str

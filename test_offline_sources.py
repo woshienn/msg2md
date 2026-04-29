@@ -5,7 +5,14 @@ from pathlib import Path
 
 import pytest
 
-from offline_sources import MsgFileSource, PstFileSource, _parse_ts, _safe_name, _split_addresses, _stable_message_id
+from offline_sources import (
+    MsgFileSource,
+    PstFileSource,
+    _parse_ts,
+    _safe_name,
+    _split_addresses,
+    _stable_message_id,
+)
 
 
 class _FakePstAttachment:
@@ -91,12 +98,36 @@ def test_stable_message_id_uses_fallback_hash_when_missing():
     assert len(value) == len("offline-") + 16
 
 
-def test_msg_source_requires_extract_msg(tmp_path: Path):
+def test_msg_source_accepts_single_msg_file(monkeypatch, tmp_path: Path):
     msg_path = tmp_path / "sample.msg"
-    msg_path.write_text("x", encoding="utf-8")
+    msg_path.write_text("msg", encoding="utf-8")
+
+    class _FakeMessage:
+        attachments = ()
+        message_id = ""
+        subject = "Subject"
+        sender = "Sender"
+        to = "to@example.com"
+        cc = ""
+        date = datetime(2026, 4, 1, tzinfo=timezone.utc)
+        body = "body"
+        htmlBody = "<p>body</p>"
+
+        def close(self):
+            return None
+
+    class _FakeExtractMsg:
+        @staticmethod
+        def Message(_path: str):
+            return _FakeMessage()
+
+    monkeypatch.setattr("offline_sources._import_extract_msg", lambda: _FakeExtractMsg())
+
     source = MsgFileSource(msg_path)
-    with pytest.raises(RuntimeError):
-        tuple(source.iter_all_mails())
+    mails = tuple(source.iter_all_mails())
+
+    assert len(mails) == 1
+    assert mails[0].subject == "Subject"
 
 
 def test_pst_source_rejects_non_pst_input(tmp_path: Path):
