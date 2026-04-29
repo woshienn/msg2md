@@ -237,13 +237,21 @@ Or double-click `gui_launcher.py` on Windows.
 
 GUI features:
 - Browse for output directory
+- Source selection: `outlook`, `msg`, or `pst`
+- Input path picker for offline sources (`.msg` file / `.msg` directory / `.pst` file)
 - Date range filtering (optional)
-- Folder selection (optional, one per line)
+- Folder selection (optional, Outlook source only)
 - Timezone mode (local / UTC)
 - Export attachments toggle
 - **Streaming mode** toggle (recommended for 1000+ emails)
 - Real-time progress bar and log output
 - Start / Stop controls
+
+GUI source behavior:
+- `outlook`: no input path required; folder selection remains available.
+- `msg`: input path is required and can be either a single `.msg` file or a directory scanned recursively for `.msg` files.
+- `pst`: input path is required and must be a single `.pst` file.
+- When using `msg` or `pst`, folder selection is disabled because filtering is handled by the offline source itself.
 
 The GUI runs export in a background thread so the interface stays responsive. Stop gracefully halts after the current batch completes.
 

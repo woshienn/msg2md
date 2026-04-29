@@ -16,7 +16,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 from typing import Tuple
 
-from gui.worker import CompleteMessage, ExportWorker, ProgressMessage
+from gui.worker import CompleteMessage, ExportWorker, ProgressMessage, _normalize_source_input
 from main import _parse_date_to_ts
 
 logger = logging.getLogger(__name__)
@@ -62,6 +62,35 @@ class Msg2mdApp:
         ttk.Button(frame_output, text="Browse...", command=self._browse_output).pack(
             side="right", padx=(5, 0)
         )
+
+        # Source selection
+        frame_source = ttk.LabelFrame(self.root, text="Source", padding=10)
+        frame_source.pack(fill="x", **padding)
+
+        self._var_source = tk.StringVar(value="outlook")
+        ttk.Label(frame_source, text="Type:").grid(row=0, column=0, sticky="w")
+        self._combo_source = ttk.Combobox(
+            frame_source,
+            textvariable=self._var_source,
+            values=("outlook", "msg", "pst"),
+            state="readonly",
+            width=12,
+        )
+        self._combo_source.grid(row=0, column=1, sticky="w", padx=(5, 10))
+        self._combo_source.bind("<<ComboboxSelected>>", lambda _event: self._update_source_controls())
+
+        ttk.Label(frame_source, text="Input:").grid(row=1, column=0, sticky="w", pady=(8, 0))
+        self._var_input = tk.StringVar()
+        self._entry_input = ttk.Entry(frame_source, textvariable=self._var_input)
+        self._entry_input.grid(row=1, column=1, sticky="ew", padx=(5, 10), pady=(8, 0))
+        self._btn_input_browse = ttk.Button(frame_source, text="Browse...", command=self._browse_source_input)
+        self._btn_input_browse.grid(row=1, column=2, sticky="w", pady=(8, 0))
+        ttk.Label(
+            frame_source,
+            text="MSG accepts a file or directory. PST accepts a single .pst file.",
+            foreground="gray",
+        ).grid(row=2, column=0, columnspan=3, sticky="w", pady=(4, 0))
+        frame_source.columnconfigure(1, weight=1)
 
         # Date range
         frame_dates = ttk.LabelFrame(self.root, text="Date Range (optional)", padding=10)
@@ -157,11 +186,41 @@ class Msg2mdApp:
         # Status bar
         self._status_bar = ttk.Label(self.root, text="Ready", relief="sunken", anchor="w")
         self._status_bar.pack(fill="x", side="bottom")
+        self._update_source_controls()
 
     def _browse_output(self) -> None:
         directory = filedialog.askdirectory(title="Select Output Directory")
         if directory:
             self._var_output.set(directory)
+
+    def _browse_source_input(self) -> None:
+        source_name = self._var_source.get()
+        if source_name == "msg":
+            path = filedialog.askopenfilename(
+                title="Select MSG file",
+                filetypes=(("Outlook MSG", "*.msg"), ("All files", "*.*")),
+            )
+            if not path:
+                path = filedialog.askdirectory(title="Or select directory containing MSG files")
+        elif source_name == "pst":
+            path = filedialog.askopenfilename(
+                title="Select PST file",
+                filetypes=(("Outlook PST", "*.pst"), ("All files", "*.*")),
+            )
+        else:
+            return
+
+        if path:
+            self._var_input.set(path)
+
+    def _update_source_controls(self) -> None:
+        source_name = self._var_source.get()
+        enabled = "normal" if source_name in {"msg", "pst"} else "disabled"
+        if source_name == "outlook":
+            self._var_input.set("")
+        self._entry_input.configure(state=enabled)
+        self._btn_input_browse.configure(state=enabled)
+        self._text_folders.configure(state="normal" if source_name == "outlook" else "disabled")
 
     def _log(self, message: str) -> None:
         timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -170,10 +229,13 @@ class Msg2mdApp:
         self._text_log.see("end")
         self._text_log.configure(state="disabled")
 
-    def _validate_inputs(self) -> tuple[Path, Path, Path, int | None, int | None, tuple[str, ...] | None]:
-        output_dir = Path(self._var_output.get())
-        if not output_dir:
+    def _validate_inputs(self) -> tuple[Path, Path, Path, str, Path | None, int | None, int | None, tuple[str, ...] | None]:
+        output_text = self._var_output.get().strip()
+        if not output_text:
             raise ValueError("Output directory is required")
+        output_dir = Path(output_text)
+
+        source_name, input_path = _normalize_source_input(self._var_source.get(), self._var_input.get())
 
         state_path = output_dir / "state" / "state.json"
         index_path = output_dir / "state" / "attachment-index.json"
@@ -193,18 +255,19 @@ class Msg2mdApp:
         if since_ts is not None and until_ts is not None and since_ts > until_ts:
             raise ValueError("Start date must be before or equal to end date")
 
-        folders_text = self._text_folders.get("1.0", "end").strip()
         folders: tuple[str, ...] | None = None
-        if folders_text:
-            folders = tuple(line.strip() for line in folders_text.splitlines() if line.strip())
-            if not folders:
-                folders = None
+        if source_name == "outlook":
+            folders_text = self._text_folders.get("1.0", "end").strip()
+            if folders_text:
+                folders = tuple(line.strip() for line in folders_text.splitlines() if line.strip())
+                if not folders:
+                    folders = None
 
-        return output_dir, state_path, index_path, since_ts, until_ts, folders
+        return output_dir, state_path, index_path, source_name, input_path, since_ts, until_ts, folders
 
     def _start_export(self) -> None:
         try:
-            output_dir, state_path, index_path, since_ts, until_ts, folders = self._validate_inputs()
+            output_dir, state_path, index_path, source_name, input_path, since_ts, until_ts, folders = self._validate_inputs()
         except ValueError as exc:
             messagebox.showerror("Validation Error", str(exc))
             return
@@ -220,6 +283,8 @@ class Msg2mdApp:
             output_dir=output_dir,
             state_path=state_path,
             index_path=index_path,
+            source_name=source_name,
+            input_path=input_path,
             since_ts=since_ts,
             until_ts=until_ts,
             folders=folders,
