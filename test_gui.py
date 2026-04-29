@@ -1,12 +1,40 @@
 """Tests for GUI components (non-interactive)."""
 
+import os
 import queue
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
+pytest.importorskip("tkinter", reason="tkinter not available")
+
 from gui.worker import CompleteMessage, ExportWorker, ProgressMessage, _normalize_source_input
 from optimized_export import StreamingExportStats
+
+
+class TestGuiLayout:
+    @pytest.mark.skipif(
+        os.name != "nt" and not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"),
+        reason="display server not available",
+    )
+    def test_gui_builds_scrollable_content_and_fixed_status_bar(self):
+        import tkinter as tk
+        from gui.app import Msg2mdApp
+
+        root = tk.Tk()
+        root.withdraw()
+        with patch("gui.app.messagebox.showwarning"):
+            app = Msg2mdApp(root)
+
+        try:
+            assert app._scroll_canvas is not None
+            assert app._scroll_content is not None
+            assert app._scroll_window_id is not None
+            assert app._status_bar.master is root
+            assert app._scroll_content.master is app._scroll_canvas
+        finally:
+            root.destroy()
 
 
 class TestExportWorker:

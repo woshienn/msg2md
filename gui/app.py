@@ -14,7 +14,7 @@ import tkinter as tk
 from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, messagebox, scrolledtext, ttk
-from typing import Tuple
+from typing import Any, Tuple
 
 from gui.worker import CompleteMessage, ExportWorker, ProgressMessage, _normalize_source_input
 from main import _parse_date_to_ts
@@ -34,7 +34,10 @@ class Msg2mdApp:
         self._worker: ExportWorker | None = None
         self._progress_queue: queue.Queue[ProgressMessage] = queue.Queue(maxsize=100)
         self._complete_queue: queue.Queue[CompleteMessage] = queue.Queue(maxsize=1)
-        self._poll_after_id: str | None = None
+        self._scroll_canvas: tk.Canvas | None = None
+        self._scroll_content: ttk.Frame | None = None
+        self._scroll_window_id: int | None = None
+        self._mousewheel_bound = False
         self._progress_mode: str = "determinate"
 
         self._build_ui()
@@ -51,8 +54,33 @@ class Msg2mdApp:
     def _build_ui(self) -> None:
         padding = {"padx": 10, "pady": 5}
 
+        scroll_frame = ttk.Frame(self.root)
+        scroll_frame.pack(fill="both", expand=True)
+
+        self._scroll_canvas = tk.Canvas(scroll_frame, highlightthickness=0)
+        scrollbar = ttk.Scrollbar(
+            scroll_frame,
+            orient="vertical",
+            command=self._scroll_canvas.yview,
+        )
+        self._scroll_canvas.configure(yscrollcommand=scrollbar.set)
+
+        self._scroll_canvas.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+
+        self._scroll_content = ttk.Frame(self._scroll_canvas)
+        self._scroll_window_id = self._scroll_canvas.create_window(
+            (0, 0),
+            window=self._scroll_content,
+            anchor="nw",
+        )
+        self._scroll_content.bind("<Configure>", self._on_scroll_content_configure)
+        self._scroll_canvas.bind("<Configure>", self._on_scroll_canvas_configure)
+
+        parent = self._scroll_content
+
         # Output directory
-        frame_output = ttk.LabelFrame(self.root, text="Output Directory", padding=10)
+        frame_output = ttk.LabelFrame(parent, text="Output Directory", padding=10)
         frame_output.pack(fill="x", **padding)
 
         self._var_output = tk.StringVar()
@@ -64,7 +92,7 @@ class Msg2mdApp:
         )
 
         # Source selection
-        frame_source = ttk.LabelFrame(self.root, text="Source", padding=10)
+        frame_source = ttk.LabelFrame(parent, text="Source", padding=10)
         frame_source.pack(fill="x", **padding)
 
         self._var_source = tk.StringVar(value="outlook")
@@ -93,7 +121,7 @@ class Msg2mdApp:
         frame_source.columnconfigure(1, weight=1)
 
         # Date range
-        frame_dates = ttk.LabelFrame(self.root, text="Date Range (optional)", padding=10)
+        frame_dates = ttk.LabelFrame(parent, text="Date Range (optional)", padding=10)
         frame_dates.pack(fill="x", **padding)
 
         ttk.Label(frame_dates, text="Since:").grid(row=0, column=0, sticky="w")
@@ -111,7 +139,7 @@ class Msg2mdApp:
         ttk.Label(frame_dates, text="YYYY-MM-DD").grid(row=1, column=2, pady=(5, 0), sticky="w")
 
         # Options
-        frame_options = ttk.LabelFrame(self.root, text="Options", padding=10)
+        frame_options = ttk.LabelFrame(parent, text="Options", padding=10)
         frame_options.pack(fill="x", **padding)
 
         self._var_timezone = tk.StringVar(value="local")
@@ -137,7 +165,7 @@ class Msg2mdApp:
         ).grid(row=2, column=0, columnspan=2, sticky="w", pady=(5, 0))
 
         # Folder selection
-        frame_folders = ttk.LabelFrame(self.root, text="Folders (optional, one per line)", padding=10)
+        frame_folders = ttk.LabelFrame(parent, text="Folders (optional, one per line)", padding=10)
         frame_folders.pack(fill="x", **padding)
 
         self._text_folders = tk.Text(frame_folders, height=4, wrap="none")
@@ -149,7 +177,7 @@ class Msg2mdApp:
         ).pack(anchor="w", pady=(2, 0))
 
         # Progress
-        frame_progress = ttk.LabelFrame(self.root, text="Progress", padding=10)
+        frame_progress = ttk.LabelFrame(parent, text="Progress", padding=10)
         frame_progress.pack(fill="x", **padding)
 
         self._var_progress = tk.StringVar(value="Ready")
@@ -161,7 +189,7 @@ class Msg2mdApp:
         self._progress_bar.pack(fill="x", pady=(5, 0))
 
         # Action buttons
-        frame_buttons = ttk.Frame(self.root)
+        frame_buttons = ttk.Frame(parent)
         frame_buttons.pack(fill="x", **padding)
 
         self._btn_start = ttk.Button(
@@ -175,13 +203,27 @@ class Msg2mdApp:
         self._btn_stop.pack(side="left")
 
         # Log output
-        frame_log = ttk.LabelFrame(self.root, text="Log", padding=10)
+        frame_log = ttk.LabelFrame(parent, text="Log", padding=10)
         frame_log.pack(fill="both", expand=True, **padding)
 
         self._text_log = scrolledtext.ScrolledText(
             frame_log, height=10, state="disabled", wrap="word"
         )
         self._text_log.pack(fill="both", expand=True)
+
+        for widget in (
+            self._scroll_canvas,
+            parent,
+            frame_output,
+            frame_source,
+            frame_dates,
+            frame_options,
+            frame_folders,
+            frame_progress,
+            frame_buttons,
+            frame_log,
+        ):
+            self._bind_scrollable_widget(widget)
 
         # Status bar
         self._status_bar = ttk.Label(self.root, text="Ready", relief="sunken", anchor="w")
@@ -192,6 +234,44 @@ class Msg2mdApp:
         directory = filedialog.askdirectory(title="Select Output Directory")
         if directory:
             self._var_output.set(directory)
+
+    def _bind_scrollable_widget(self, widget: tk.Widget) -> None:
+        widget.bind("<Enter>", self._on_scrollable_enter, add="+")
+        widget.bind("<Leave>", self._on_scrollable_leave, add="+")
+
+    def _on_scrollable_enter(self, _event: tk.Event[Any]) -> None:
+        if self._scroll_canvas is None or self._mousewheel_bound:
+            return
+        self._scroll_canvas.bind_all("<MouseWheel>", self._on_mousewheel)
+        self._mousewheel_bound = True
+
+    def _on_scrollable_leave(self, _event: tk.Event[Any]) -> None:
+        if self._scroll_canvas is None or not self._mousewheel_bound:
+            return
+        self._scroll_canvas.unbind_all("<MouseWheel>")
+        self._mousewheel_bound = False
+
+    def _on_scroll_content_configure(self, _event: tk.Event[Any]) -> None:
+        if self._scroll_canvas is None:
+            return
+        self._scroll_canvas.configure(scrollregion=self._scroll_canvas.bbox("all"))
+
+    def _on_scroll_canvas_configure(self, event: tk.Event[Any]) -> None:
+        if self._scroll_canvas is None or self._scroll_window_id is None:
+            return
+        self._scroll_canvas.itemconfigure(self._scroll_window_id, width=event.width)
+
+    def _on_mousewheel(self, event: tk.Event[Any]) -> None:
+        if self._scroll_canvas is None:
+            return
+        widget = event.widget
+        if isinstance(widget, tk.Text):
+            return
+        delta = getattr(event, "delta", 0)
+        if delta == 0:
+            return
+        step = -1 if delta > 0 else 1
+        self._scroll_canvas.yview_scroll(step, "units")
 
     def _browse_source_input(self) -> None:
         source_name = self._var_source.get()
@@ -388,7 +468,7 @@ def run_gui() -> None:
     )
 
     root = tk.Tk()
-    app = Msg2mdApp(root)
+    Msg2mdApp(root)
     root.mainloop()
 
 
