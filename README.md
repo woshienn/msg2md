@@ -25,11 +25,19 @@ Implemented:
 - pytest
 - Windows + Outlook (for real export/fetch)
 - `pywin32` (for real Outlook COM integration)
+- `extract-msg` (for offline `.msg` export)
+- `pypff` (optional, for offline `.pst` export)
 
 ## Install (Windows)
 
 ```bash
-pip install pywin32
+pip install pywin32 extract-msg
+```
+
+Optional PST support:
+
+```bash
+pip install pypff
 ```
 
 ## Run tests
@@ -38,10 +46,32 @@ pip install pywin32
 python3 -m pytest -q
 ```
 
-## Export all mails to markdown
+Export all mails to markdown using local Outlook:
 
 ```bash
 python3 main.py export \
+  --output ./exports/md \
+  --state ./exports/state/state.json \
+  --index ./exports/state/attachment-index.json
+```
+
+Export from offline `.msg` files:
+
+```bash
+python3 main.py export \
+  --source msg \
+  --input ./exports/raw-msg \
+  --output ./exports/md \
+  --state ./exports/state/state.json \
+  --index ./exports/state/attachment-index.json
+```
+
+Export from offline `.pst` file:
+
+```bash
+python3 main.py export \
+  --source pst \
+  --input ./archive.pst \
   --output ./exports/md \
   --state ./exports/state/state.json \
   --index ./exports/state/attachment-index.json
@@ -69,6 +99,8 @@ python3 main.py export \
 ```
 
 Date filter behavior:
+- Default source is Outlook COM (`--source outlook`).
+- For offline sources, use `--source msg --input <file-or-directory>` or `--source pst --input <pst-file>`.
 - Default timezone is local machine timezone (`--timezone local`).
 - `--since` starts at `00:00:00` on the given day in selected timezone.
 - `--until` ends at `23:59:59` on the given day in selected timezone (full-day inclusive).
@@ -243,10 +275,22 @@ Streaming mode:
 
 ## Fetch attachments on demand
 
-By message id:
+By message id using local Outlook:
 
 ```bash
 python3 main.py fetch-attachments \
+  --output ./exports/attachments \
+  --index ./exports/state/attachment-index.json \
+  --by message-id \
+  --value <MESSAGE_ID>
+```
+
+By message id from offline `.msg` source:
+
+```bash
+python3 main.py fetch-attachments \
+  --source msg \
+  --input ./exports/raw-msg \
   --output ./exports/attachments \
   --index ./exports/state/attachment-index.json \
   --by message-id \
@@ -264,3 +308,9 @@ python3 main.py fetch-attachments \
 ```
 
 `--by subject-file` accepts both legacy `<group>.md` style and current `<subject>/<date-range>.md` style paths.
+
+Notes for offline sources:
+- `--source msg` accepts either a single `.msg` file or a directory that will be scanned recursively for `.msg` files.
+- `--source pst` requires a `.pst` file.
+- If `extract-msg` or `pypff` is not installed, the command fails with a clear dependency error.
+- Outlook COM remains the default path when `--source` is omitted.
