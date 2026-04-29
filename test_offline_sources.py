@@ -1,0 +1,132 @@
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+from offline_sources import MsgFileSource, PstFileSource, _parse_ts, _safe_name, _split_addresses, _stable_message_id
+
+
+class _FakePstAttachment:
+    def __init__(self, name: str, data: bytes):
+        self._name = name
+        self.data = data
+
+    def get_filename(self):
+        return self._name
+
+
+class _FakePstMessage:
+    def __init__(self, subject: str, delivery_time, attachments=()):
+        self.subject = subject
+        self.sender_name = "Sender"
+        self.sender_email_address = "sender@example.com"
+        self.display_to = "to@example.com"
+        self.display_cc = "cc@example.com"
+        self.delivery_time = delivery_time
+        self.plain_text_body = "body"
+        self.html_body = "<p>body</p>"
+        self._attachments = tuple(attachments)
+        self.number_of_attachments = len(self._attachments)
+
+    def get_attachment(self, index: int):
+        return self._attachments[index]
+
+
+class _FakePstFolder:
+    def __init__(self, name: str, messages=(), folders=()):
+        self.name = name
+        self._messages = tuple(messages)
+        self._folders = tuple(folders)
+        self.number_of_sub_messages = len(self._messages)
+        self.number_of_sub_folders = len(self._folders)
+
+    def get_sub_message(self, index: int):
+        return self._messages[index]
+
+    def get_sub_folder(self, index: int):
+        return self._folders[index]
+
+
+class _FakePstFile:
+    root = None
+
+    def open(self, path: str):
+        self.path = path
+
+    def close(self):
+        return None
+
+    def get_root_folder(self):
+        return self.root
+
+
+class _FakePypffModule:
+    def file(self):
+        return _FakePstFile()
+
+
+def test_split_addresses_supports_semicolon_and_comma():
+    assert _split_addresses("a@example.com; b@example.com, c@example.com") == (
+        "a@example.com",
+        "b@example.com",
+        "c@example.com",
+    )
+
+
+def test_parse_ts_supports_datetime_and_rfc822():
+    dt = datetime(2026, 4, 1, tzinfo=timezone.utc)
+    assert _parse_ts(dt) == int(dt.timestamp())
+    assert _parse_ts("Wed, 01 Apr 2026 00:00:00 +0000") == int(dt.timestamp())
+
+
+def test_safe_name_replaces_invalid_characters():
+    assert _safe_name('a<>:"/\\|?*\n.txt') == "_____.txt"
+
+
+def test_stable_message_id_uses_fallback_hash_when_missing():
+    value = _stable_message_id(None, "seed")
+    assert value.startswith("offline-")
+    assert len(value) == len("offline-") + 16
+
+
+def test_msg_source_requires_extract_msg(tmp_path: Path):
+    msg_path = tmp_path / "sample.msg"
+    msg_path.write_text("x", encoding="utf-8")
+    source = MsgFileSource(msg_path)
+    with pytest.raises(RuntimeError):
+        tuple(source.iter_all_mails())
+
+
+def test_pst_source_rejects_non_pst_input(tmp_path: Path):
+    source = PstFileSource(tmp_path / "sample.txt")
+    with pytest.raises(ValueError):
+        tuple(source.iter_all_mails())
+
+
+def test_pst_source_iterates_messages_and_saves_attachments(monkeypatch, tmp_path: Path):
+    pst_path = tmp_path / "sample.pst"
+    pst_path.write_text("pst", encoding="utf-8")
+
+    attachment = _FakePstAttachment("doc.txt", b"hello")
+    message = _FakePstMessage("Subject", datetime(2026, 4, 1, tzinfo=timezone.utc), attachments=(attachment,))
+    inbox = _FakePstFolder("Inbox", messages=(message,))
+    root = _FakePstFolder("Root", folders=(inbox,))
+    _FakePstFile.root = root
+
+    monkeypatch.setattr("offline_sources._import_pypff", lambda: _FakePypffModule())
+
+    source = PstFileSource(pst_path)
+    mails = tuple(source.iter_all_mails(folders=("Inbox",)))
+
+    assert len(mails) == 1
+    assert mails[0].subject == "Subject"
+    assert mails[0].sender == "Sender"
+    assert mails[0].recipients == ("to@example.com",)
+    assert mails[0].cc_recipients == ("cc@example.com",)
+    assert len(mails[0].attachments) == 1
+
+    saved = source.save_attachments(mails[0].message_id, tmp_path / "attachments")
+    assert len(saved) == 1
+    assert saved[0].path.read_bytes() == b"hello"

@@ -13,6 +13,7 @@ from typing import Callable, Dict, Iterable, Iterator, Protocol, Tuple
 from attachment_fetcher import FetchStats, fetch_attachments
 from attachment_indexer import AttachmentIndex
 from markdown_renderer import AttachmentLink, GroupedMail, render_group_markdown, _split_embedded_mail_segments
+from offline_sources import MsgFileSource, PstFileSource
 from outlook_client import FolderSelectorError, LocalOutlookClient, SavedAttachment
 from state_store import StateStore
 from subject_grouper import MailLike, group_key, normalize_subject
@@ -404,10 +405,24 @@ def export_all(
     )
 
 
+def _build_source(source_name: str, input_path: Path | None):
+    if source_name == "outlook":
+        return LocalOutlookClient()
+    if source_name == "msg":
+        if input_path is None:
+            raise ValueError("--input is required when --source=msg")
+        return MsgFileSource(input_path)
+    if source_name == "pst":
+        if input_path is None:
+            raise ValueError("--input is required when --source=pst")
+        return PstFileSource(input_path)
+    raise ValueError(f"unsupported source: {source_name}")
+
+
 def fetch_attachments_on_demand(
     output_dir: Path,
     index_path: Path,
-    source: LocalOutlookClient,
+    source: AttachmentSource,
     by: str,
     value: str,
 ) -> FetchStats:
@@ -440,6 +455,8 @@ def _build_parser() -> argparse.ArgumentParser:
         help="End date YYYY-MM-DD (23:59:59 in selected timezone, inclusive)",
     )
     export_parser.add_argument("--folders", nargs="+", required=False, help="Only export selected Outlook folders (name or path)")
+    export_parser.add_argument("--source", choices=("outlook", "msg", "pst"), default="outlook")
+    export_parser.add_argument("--input", required=False, type=Path, help="Input file or directory for msg/pst sources")
     export_parser.add_argument("--timezone", choices=("local", "utc"), default="local")
     export_parser.add_argument("--with-attachments", action="store_true", help="Download attachments during export")
 
@@ -448,6 +465,8 @@ def _build_parser() -> argparse.ArgumentParser:
     fetch_parser.add_argument("--index", required=True, type=Path)
     fetch_parser.add_argument("--by", required=True, choices=("message-id", "subject-file"))
     fetch_parser.add_argument("--value", required=True)
+    fetch_parser.add_argument("--source", choices=("outlook", "msg", "pst"), default="outlook")
+    fetch_parser.add_argument("--input", required=False, type=Path, help="Input file or directory for msg/pst sources")
 
     return parser
 
@@ -460,6 +479,7 @@ def main(argv: Iterable[str] | None = None) -> int:
         try:
             since_ts = _parse_date_to_ts(args.since, timezone_mode=args.timezone) if args.since else None
             until_ts = _parse_date_to_ts(args.until, end_of_day=True, timezone_mode=args.timezone) if args.until else None
+            source = _build_source(args.source, args.input)
         except ValueError as exc:
             parser.error(str(exc))
 
@@ -471,7 +491,7 @@ def main(argv: Iterable[str] | None = None) -> int:
                 output_dir=args.output,
                 state_path=args.state,
                 index_path=args.index,
-                source=LocalOutlookClient(),
+                source=source,
                 since_ts=since_ts,
                 until_ts=until_ts,
                 folders=folders,
@@ -486,10 +506,14 @@ def main(argv: Iterable[str] | None = None) -> int:
         return 0
 
     if args.command == "fetch-attachments":
+        try:
+            source = _build_source(args.source, args.input)
+        except ValueError as exc:
+            parser.error(str(exc))
         stats = fetch_attachments_on_demand(
             output_dir=args.output,
             index_path=args.index,
-            source=LocalOutlookClient(),
+            source=source,
             by=args.by,
             value=args.value,
         )
