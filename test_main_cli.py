@@ -5,6 +5,7 @@ import pytest
 
 from attachment_fetcher import FetchStats
 from main import ExportStats, main
+from offline_sources import MsgFileSource, PstFileSource
 from outlook_client import FolderSelectorError
 
 
@@ -28,6 +29,7 @@ def test_main_export_command(monkeypatch, capsys, tmp_path: Path):
         folders=None,
         timezone_mode="local",
         with_attachments=False,
+        export_mode="incremental",
     ):
         called["output_dir"] = output_dir
         called["state_path"] = state_path
@@ -38,6 +40,7 @@ def test_main_export_command(monkeypatch, capsys, tmp_path: Path):
         called["folders"] = folders
         called["timezone_mode"] = timezone_mode
         called["with_attachments"] = with_attachments
+        called["export_mode"] = export_mode
         return ExportStats(total=3, exported=2, skipped=1, files_written=1, attachments_downloaded=4)
 
     monkeypatch.setattr("main.export_all", _fake_export_all)
@@ -61,6 +64,8 @@ def test_main_export_command(monkeypatch, capsys, tmp_path: Path):
             "--timezone",
             "utc",
             "--with-attachments",
+            "--export-mode",
+            "overwrite",
         ]
     )
 
@@ -75,6 +80,7 @@ def test_main_export_command(monkeypatch, capsys, tmp_path: Path):
     assert called["folders"] == ("Inbox", "Archive/2026")
     assert called["timezone_mode"] == "utc"
     assert called["with_attachments"] is True
+    assert called["export_mode"] == "overwrite"
 
 
 def test_main_export_defaults_to_local_timezone(monkeypatch, tmp_path: Path):
@@ -101,6 +107,7 @@ def test_main_export_defaults_to_local_timezone(monkeypatch, tmp_path: Path):
     assert code == 0
     assert called["timezone_mode"] == "local"
     assert called["with_attachments"] is False
+    assert called["export_mode"] == "incremental"
 
 
 def test_main_export_help_shows_date_boundary_descriptions(capsys):
@@ -117,7 +124,64 @@ def test_main_export_help_shows_date_boundary_descriptions(capsys):
     assert "23:59:59 in selected timezone" in out
     assert "--timezone" in out
     assert "--with-attachments" in out
+    assert "--export-mode" in out
+    assert "incremental" in out
+    assert "overwrite" in out
     assert "--folders" in out
+    assert "--source" in out
+    assert "--input" in out
+
+
+def test_main_export_uses_msg_source(monkeypatch, tmp_path: Path):
+    called = {}
+    msg_path = tmp_path / "sample.msg"
+    msg_path.write_text("x", encoding="utf-8")
+
+    def _fake_export_all(*args, **kwargs):
+        called.update(kwargs)
+        return ExportStats(total=0, exported=0, skipped=0, files_written=0)
+
+    monkeypatch.setattr("main.export_all", _fake_export_all)
+
+    code = main(
+        [
+            "export",
+            "--output",
+            str(tmp_path / "out"),
+            "--state",
+            str(tmp_path / "state.json"),
+            "--index",
+            str(tmp_path / "attachment-index.json"),
+            "--source",
+            "msg",
+            "--input",
+            str(msg_path),
+        ]
+    )
+
+    assert code == 0
+    assert isinstance(called["source"], MsgFileSource)
+
+
+def test_main_export_requires_input_for_msg(monkeypatch, tmp_path: Path):
+    monkeypatch.setattr("main.export_all", lambda *args, **kwargs: None)
+
+    with pytest.raises(SystemExit) as exc:
+        main(
+            [
+                "export",
+                "--output",
+                str(tmp_path / "out"),
+                "--state",
+                str(tmp_path / "state.json"),
+                "--index",
+                str(tmp_path / "attachment-index.json"),
+                "--source",
+                "msg",
+            ]
+        )
+
+    assert exc.value.code == 2
 
 
 def test_main_export_rejects_invalid_date(monkeypatch, tmp_path: Path):
@@ -245,4 +309,38 @@ def test_main_fetch_attachments_command(monkeypatch, capsys, tmp_path: Path):
     assert called["index_path"] == tmp_path / "attachment-index.json"
     assert called["by"] == "message-id"
     assert called["value"] == "m1"
+
+
+def test_main_fetch_attachments_uses_pst_source(monkeypatch, capsys, tmp_path: Path):
+    called = {}
+    pst_path = tmp_path / "archive.pst"
+    pst_path.write_text("pst", encoding="utf-8")
+
+    def _fake_fetch(output_dir, index_path, source, by, value):
+        called["source"] = source
+        return FetchStats(requested=0, downloaded=0)
+
+    monkeypatch.setattr("main.fetch_attachments_on_demand", _fake_fetch)
+
+    code = main(
+        [
+            "fetch-attachments",
+            "--output",
+            str(tmp_path / "files"),
+            "--index",
+            str(tmp_path / "attachment-index.json"),
+            "--by",
+            "message-id",
+            "--value",
+            "m1",
+            "--source",
+            "pst",
+            "--input",
+            str(pst_path),
+        ]
+    )
+
+    capsys.readouterr()
+    assert code == 0
+    assert isinstance(called["source"], PstFileSource)
 

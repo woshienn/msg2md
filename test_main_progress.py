@@ -120,6 +120,31 @@ class TestExportAllProgress:
 
         assert stats.exported == 1
 
+    def test_progress_callback_failure_does_not_abort_export(self, tmp_path, fake_mail):
+        output_dir = tmp_path / "out"
+        state_path = tmp_path / "state.json"
+        index_path = tmp_path / "index.json"
+
+        call_count = 0
+
+        def broken_callback(total, processed, current_subject, message):
+            nonlocal call_count
+            del total, processed, current_subject, message
+            call_count += 1
+            raise RuntimeError("boom")
+
+        stats = export_all(
+            output_dir=output_dir,
+            state_path=state_path,
+            index_path=index_path,
+            source=FakeMailSource((fake_mail,)),
+            progress_callback=broken_callback,
+        )
+
+        assert call_count >= 1
+        assert stats.exported == 1
+        assert (output_dir / "test subject").exists()
+
     def test_progress_skips_already_processed(self, tmp_path, fake_mails, progress_callback, progress_calls):
         output_dir = tmp_path / "out"
         state_path = tmp_path / "state.json"

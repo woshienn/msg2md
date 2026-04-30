@@ -1,15 +1,66 @@
 """Tests for GUI components (non-interactive)."""
 
+import os
 import queue
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
-from gui.worker import CompleteMessage, ExportWorker, ProgressMessage
+pytest.importorskip("tkinter", reason="tkinter not available")
+
+from gui.worker import CompleteMessage, ExportWorker, ProgressMessage, _normalize_source_input
 from optimized_export import StreamingExportStats
 
 
-class TestExportWorker:
+class TestGuiLayout:
+    @pytest.mark.skipif(
+        os.name != "nt" and not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"),
+        reason="display server not available",
+    )
+    def test_gui_builds_scrollable_content_and_fixed_status_bar(self):
+        import tkinter as tk
+        from gui.app import Msg2mdApp
+
+        root = tk.Tk()
+        root.withdraw()
+        with patch("gui.app.messagebox.showwarning"):
+            app = Msg2mdApp(root)
+
+        try:
+            assert app._scroll_canvas is not None
+            assert app._scroll_content is not None
+            assert app._scroll_window_id is not None
+            assert app._status_bar.master is root
+            assert app._scroll_content.master is app._scroll_canvas
+            assert app._var_export_mode.get() == "incremental"
+        finally:
+            root.destroy()
+
+
+    def test_folder_filter_is_disabled_for_msg_and_pst_sources(self):
+        import tkinter as tk
+        from gui.app import Msg2mdApp
+
+        root = tk.Tk()
+        root.withdraw()
+        with patch("gui.app.messagebox.showwarning"):
+            app = Msg2mdApp(root)
+
+        try:
+            assert str(app._text_folders.cget("state")) == "normal"
+            app._var_source.set("msg")
+            app._update_source_controls()
+            assert str(app._text_folders.cget("state")) == "disabled"
+            app._var_source.set("pst")
+            app._update_source_controls()
+            assert str(app._text_folders.cget("state")) == "disabled"
+            app._var_source.set("outlook")
+            app._update_source_controls()
+            assert str(app._text_folders.cget("state")) == "normal"
+        finally:
+            root.destroy()
+
     def test_worker_queues_are_initialized(self):
         progress_q = queue.Queue(maxsize=100)
         complete_q = queue.Queue(maxsize=1)
@@ -18,11 +69,14 @@ class TestExportWorker:
             output_dir=Path("/tmp/out"),
             state_path=Path("/tmp/state.json"),
             index_path=Path("/tmp/index.json"),
+            source_name="outlook",
+            input_path=None,
             since_ts=None,
             until_ts=None,
             folders=None,
             timezone_mode="local",
             with_attachments=False,
+            export_mode="incremental",
             use_streaming=True,
             batch_size=100,
             progress_queue=progress_q,
@@ -31,7 +85,36 @@ class TestExportWorker:
 
         assert worker._progress_queue is progress_q
         assert worker._complete_queue is complete_q
+        assert worker._source_name == "outlook"
+        assert worker._input_path is None
+        assert worker._export_mode == "incremental"
         assert not worker.is_alive()
+
+
+class TestSourceInputNormalization:
+    def test_outlook_source_ignores_blank_input(self):
+        source_name, input_path = _normalize_source_input("outlook", "   ")
+
+        assert source_name == "outlook"
+        assert input_path is None
+
+    def test_msg_source_requires_input(self):
+        with pytest.raises(ValueError, match="Input path is required"):
+            _normalize_source_input("msg", "")
+
+    def test_msg_source_returns_path(self):
+        source_name, input_path = _normalize_source_input("msg", " ./sample.msg ")
+
+        assert source_name == "msg"
+        assert input_path == Path("sample.msg")
+
+    def test_pst_source_requires_input(self):
+        with pytest.raises(ValueError, match="Input path is required"):
+            _normalize_source_input("pst", "")
+
+    def test_invalid_source_is_rejected(self):
+        with pytest.raises(ValueError, match="Unsupported source"):
+            _normalize_source_input("imap", "archive.pst")
 
 
 class TestProgressMessage:
@@ -41,11 +124,13 @@ class TestProgressMessage:
             processed=50,
             current_subject="Test Subject",
             message="Processing...",
+            determinate=True,
         )
         assert msg.total == 100
         assert msg.processed == 50
         assert msg.current_subject == "Test Subject"
         assert msg.message == "Processing..."
+        assert msg.determinate is True
 
 
 class TestCompleteMessage:

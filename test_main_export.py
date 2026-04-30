@@ -587,6 +587,78 @@ def test_export_all_skips_already_processed_messages(tmp_path: Path):
     assert second.files_written == 0
 
 
+def test_export_all_overwrite_reexports_processed_messages(tmp_path: Path):
+    output_dir = tmp_path / "out"
+    state_path = tmp_path / "state" / "state.json"
+    index_path = tmp_path / "state" / "attachment-index.json"
+
+    export_all(
+        output_dir=output_dir,
+        state_path=state_path,
+        index_path=index_path,
+        source=FakeMailSource(
+            mails=(
+                _mail("1", "Topic", "a@example.com", ("b@example.com",), 1_700_000_000, body_text="old body"),
+            )
+        ),
+        timezone_mode="utc",
+    )
+
+    second = export_all(
+        output_dir=output_dir,
+        state_path=state_path,
+        index_path=index_path,
+        source=FakeMailSource(
+            mails=(
+                _mail("1", "Topic", "a@example.com", ("b@example.com",), 1_700_000_000, body_text="new body"),
+            )
+        ),
+        timezone_mode="utc",
+        export_mode="overwrite",
+    )
+
+    assert second.exported == 1
+    assert second.skipped == 0
+    md_file = _only_md_file(output_dir / "topic")
+    content = md_file.read_text(encoding="utf-8")
+    assert "new body" in content
+    assert "old body" not in content
+
+
+def test_export_all_overwrite_updates_state_and_index_for_changed_subject(tmp_path: Path):
+    output_dir = tmp_path / "out"
+    state_path = tmp_path / "state" / "state.json"
+    index_path = tmp_path / "state" / "attachment-index.json"
+
+    export_all(
+        output_dir=output_dir,
+        state_path=state_path,
+        index_path=index_path,
+        source=FakeMailSource(
+            mails=(
+                _mail("1", "Old", "a@example.com", ("b@example.com",), 1_700_000_000),
+            )
+        ),
+        timezone_mode="utc",
+    )
+    export_all(
+        output_dir=output_dir,
+        state_path=state_path,
+        index_path=index_path,
+        source=FakeMailSource(
+            mails=(
+                _mail("1", "New", "a@example.com", ("b@example.com",), 1_700_000_000),
+            )
+        ),
+        timezone_mode="utc",
+        export_mode="overwrite",
+    )
+
+    index = AttachmentIndex(index_path)
+    assert index.message_ids_for_group("new") == ("1",)
+    assert index.message_ids_for_group("old") == ()
+
+
 def test_export_all_appends_new_message_to_existing_subject_file_on_next_run(tmp_path: Path):
     output_dir = tmp_path / "out"
     state_path = tmp_path / "state" / "state.json"
@@ -1004,6 +1076,387 @@ def test_export_all_with_path_only_attachment_source_keeps_visible_attachment(tm
     assert "[report.pdf](report_356a192b.pdf) (100 bytes)" in content
     assert "### Attachments" in content
     assert "[inline image: inline.png]" not in content
+
+
+
+
+
+def test_export_all_links_saved_inline_attachment_when_only_subset_is_saved(tmp_path: Path):
+    output_dir = tmp_path / "out"
+    state_path = tmp_path / "state" / "state.json"
+    index_path = tmp_path / "state" / "attachment-index.json"
+
+    source = _FakeAttachmentMailSource(
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                attachments=(
+                    AttachmentMeta(filename="visible.pdf", size_bytes=100),
+                    AttachmentMeta(
+                        filename="inline.png",
+                        size_bytes=10,
+                        content_id="cid:inline",
+                        is_inline=True,
+                    ),
+                ),
+                body_text="plain body",
+                body_html="<p>Before</p><p><img src='cid:inline' alt='inline.png'></p><p>After</p>",
+            ),
+        ),
+        attachments_by_message_id={},
+        saved_attachments_by_message_id={
+            "1": (
+                SavedAttachment(
+                    filename="inline.png",
+                    path=Path("inline.png"),
+                    content_id="cid:inline",
+                    is_inline=True,
+                ),
+            ),
+        },
+    )
+
+    export_all(
+        output_dir=output_dir,
+        state_path=state_path,
+        index_path=index_path,
+        source=source,
+        timezone_mode="utc",
+        with_attachments=True,
+    )
+
+    md_file = _only_md_file(output_dir / "topic")
+    content = md_file.read_text(encoding="utf-8")
+
+    assert "![inline.png](inline_356a192b.png)" in content
+    assert "[visible.pdf]" not in content
+    assert "- visible.pdf (100 bytes)" in content
+
+
+
+
+def test_export_all_links_reordered_saved_inline_attachment_subset(tmp_path: Path):
+    output_dir = tmp_path / "out"
+    state_path = tmp_path / "state" / "state.json"
+    index_path = tmp_path / "state" / "attachment-index.json"
+
+    source = _FakeAttachmentMailSource(
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                attachments=(
+                    AttachmentMeta(filename="cover.pdf", size_bytes=50),
+                    AttachmentMeta(
+                        filename="inline.png",
+                        size_bytes=10,
+                        content_id="cid:inline",
+                        is_inline=True,
+                    ),
+                    AttachmentMeta(filename="notes.txt", size_bytes=20),
+                ),
+                body_text="plain body",
+                body_html="<p>Before</p><p><img src='cid:inline' alt='inline.png'></p><p>After</p>",
+            ),
+        ),
+        attachments_by_message_id={},
+        saved_attachments_by_message_id={
+            "1": (
+                SavedAttachment(
+                    filename="notes.txt",
+                    path=Path("notes.txt"),
+                ),
+                SavedAttachment(
+                    filename="inline.png",
+                    path=Path("inline.png"),
+                    content_id="cid:inline",
+                    is_inline=True,
+                ),
+            ),
+        },
+    )
+
+    export_all(
+        output_dir=output_dir,
+        state_path=state_path,
+        index_path=index_path,
+        source=source,
+        timezone_mode="utc",
+        with_attachments=True,
+    )
+
+    md_file = _only_md_file(output_dir / "topic")
+    content = md_file.read_text(encoding="utf-8")
+
+    assert "![inline.png](inline_356a192b.png)" in content
+    assert "[notes.txt](notes_356a192b.txt) (20 bytes)" in content
+    assert "[cover.pdf]" not in content
+    assert "- cover.pdf (50 bytes)" in content
+
+
+
+
+def test_export_all_links_reordered_duplicate_name_inline_attachments(tmp_path: Path):
+    output_dir = tmp_path / "out"
+    state_path = tmp_path / "state" / "state.json"
+    index_path = tmp_path / "state" / "attachment-index.json"
+
+    source = _FakeAttachmentMailSource(
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                attachments=(
+                    AttachmentMeta(
+                        filename="image.png",
+                        size_bytes=10,
+                        content_id="cid:first",
+                        is_inline=True,
+                    ),
+                    AttachmentMeta(
+                        filename="image.png",
+                        size_bytes=20,
+                        content_id="cid:second",
+                        is_inline=True,
+                    ),
+                ),
+                body_text="plain body",
+                body_html=(
+                    "<p>First</p>"
+                    "<p><img src='cid:first' alt='first'></p>"
+                    "<p>Second</p>"
+                    "<p><img src='cid:second' alt='second'></p>"
+                ),
+            ),
+        ),
+        attachments_by_message_id={},
+        saved_attachments_by_message_id={
+            "1": (
+                SavedAttachment(
+                    filename="image_2.png",
+                    path=Path("image_2.png"),
+                    content_id="cid:second",
+                    is_inline=True,
+                ),
+                SavedAttachment(
+                    filename="image.png",
+                    path=Path("image.png"),
+                    content_id="cid:first",
+                    is_inline=True,
+                ),
+            ),
+        },
+    )
+
+    export_all(
+        output_dir=output_dir,
+        state_path=state_path,
+        index_path=index_path,
+        source=source,
+        timezone_mode="utc",
+        with_attachments=True,
+    )
+
+    md_file = _only_md_file(output_dir / "topic")
+    content = md_file.read_text(encoding="utf-8")
+
+    assert content.index("![first](image_356a192b.png)") < content.index("![second](image_2_356a192b.png)")
+    assert "[inline image: first]" not in content
+    assert "[inline image: second]" not in content
+    assert "### Attachments" not in content
+
+
+
+
+def test_export_all_keeps_unreferenced_duplicate_name_inline_attachment_visible(tmp_path: Path):
+    output_dir = tmp_path / "out"
+    state_path = tmp_path / "state" / "state.json"
+    index_path = tmp_path / "state" / "attachment-index.json"
+
+    source = _FakeAttachmentMailSource(
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                attachments=(
+                    AttachmentMeta(
+                        filename="image.png",
+                        size_bytes=10,
+                        content_id="cid:first",
+                        is_inline=True,
+                    ),
+                    AttachmentMeta(
+                        filename="image.png",
+                        size_bytes=20,
+                        content_id="cid:second",
+                        is_inline=True,
+                    ),
+                ),
+                body_text="plain body",
+                body_html="<p>Shown</p><p><img src='cid:first' alt='shown'></p>",
+            ),
+        ),
+        attachments_by_message_id={},
+        saved_attachments_by_message_id={
+            "1": (
+                SavedAttachment(
+                    filename="image.png",
+                    path=Path("image.png"),
+                    content_id="cid:first",
+                    is_inline=True,
+                ),
+                SavedAttachment(
+                    filename="image_2.png",
+                    path=Path("image_2.png"),
+                    content_id="cid:second",
+                    is_inline=True,
+                ),
+            ),
+        },
+    )
+
+    export_all(
+        output_dir=output_dir,
+        state_path=state_path,
+        index_path=index_path,
+        source=source,
+        timezone_mode="utc",
+        with_attachments=True,
+    )
+
+    md_file = _only_md_file(output_dir / "topic")
+    content = md_file.read_text(encoding="utf-8")
+
+    assert "![shown](image_356a192b.png)" in content
+    assert "[inline image: shown]" not in content
+    assert "### Attachments" in content
+    assert "[image.png](image_2_356a192b.png) (20 bytes)" in content
+
+
+
+def test_export_all_links_saved_inline_attachments_by_content_location(tmp_path: Path):
+    output_dir = tmp_path / "out"
+    state_path = tmp_path / "state" / "state.json"
+    index_path = tmp_path / "state" / "attachment-index.json"
+
+    source = _FakeAttachmentMailSource(
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                attachments=(
+                    AttachmentMeta(
+                        filename="inline.png",
+                        size_bytes=10,
+                        content_location="inline.png",
+                        is_inline=True,
+                    ),
+                ),
+                body_text="plain body",
+                body_html="<p>Before</p><p><img src='inline.png' alt='image'></p><p>After</p>",
+            ),
+        ),
+        attachments_by_message_id={},
+        saved_attachments_by_message_id={
+            "1": (
+                SavedAttachment(
+                    filename="inline.png",
+                    path=Path("inline.png"),
+                    content_location="inline.png",
+                    is_inline=True,
+                ),
+            ),
+        },
+    )
+
+    export_all(
+        output_dir=output_dir,
+        state_path=state_path,
+        index_path=index_path,
+        source=source,
+        timezone_mode="utc",
+        with_attachments=True,
+    )
+
+    md_file = _only_md_file(output_dir / "topic")
+    content = md_file.read_text(encoding="utf-8")
+
+    assert "![image](inline_356a192b.png)" in content
+    assert "[inline image: image]" not in content
+    assert "### Attachments" not in content
+
+
+
+
+
+def test_export_all_links_numbered_inline_attachment_by_alt_text(tmp_path: Path):
+    output_dir = tmp_path / "out"
+    state_path = tmp_path / "state" / "state.json"
+    index_path = tmp_path / "state" / "attachment-index.json"
+
+    source = _FakeAttachmentMailSource(
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                attachments=(
+                    AttachmentMeta(
+                        filename="image_2.png",
+                        size_bytes=10,
+                        is_inline=True,
+                    ),
+                ),
+                body_text="plain body",
+                body_html="<p>Before</p><p><img src='cid:missing' alt='image'></p><p>After</p>",
+            ),
+        ),
+        attachments_by_message_id={},
+        saved_attachments_by_message_id={
+            "1": (
+                SavedAttachment(
+                    filename="image_2.png",
+                    path=Path("image_2.png"),
+                    is_inline=True,
+                ),
+            ),
+        },
+    )
+
+    export_all(
+        output_dir=output_dir,
+        state_path=state_path,
+        index_path=index_path,
+        source=source,
+        timezone_mode="utc",
+        with_attachments=True,
+    )
+
+    md_file = _only_md_file(output_dir / "topic")
+    content = md_file.read_text(encoding="utf-8")
+
+    assert "![image](image_2_356a192b.png)" in content
+    assert "[inline image: image]" not in content
+
+
 
 
 

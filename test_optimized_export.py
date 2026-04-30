@@ -108,6 +108,23 @@ class TestStreamingExporter:
         assert stats2.total_exported == 0
         assert stats2.total_skipped == 0
 
+    def test_overwrite_mode_is_rejected_by_streaming_export(self, tmp_path, make_mail):
+        mails = tuple(make_mail(i, subject=f"Subject {i}") for i in range(3))
+        output_dir = tmp_path / "out"
+        state_path = tmp_path / "state.json"
+        index_path = tmp_path / "index.json"
+
+        exporter = StreamingExporter(batch_size=10)
+
+        with pytest.raises(ValueError, match="only supports incremental"):
+            exporter.export_streaming(
+                output_dir=output_dir,
+                state_path=state_path,
+                index_path=index_path,
+                source=FakeMailSource(mails),
+                export_mode="overwrite",
+            )
+
     def test_progress_callback_receives_updates(self, tmp_path, make_mail):
         mails = tuple(make_mail(i) for i in range(4))
         output_dir = tmp_path / "out"
@@ -129,8 +146,14 @@ class TestStreamingExporter:
         )
 
         assert stats.total_mails == 4
-        # Should have batch start + batch complete for each batch
         assert len(calls) >= 4
+        assert all(total == 0 for total, _, _ in calls)
+        processed_values = [processed for _, processed, _ in calls]
+        assert processed_values == sorted(processed_values)
+        assert processed_values[0] == 0
+        assert processed_values[-1] == 4
+        assert any("Processing batch" in message for _, _, message in calls)
+        assert any("Batch" in message and "complete" in message for _, _, message in calls)
 
     def test_stop_halts_after_current_batch(self, tmp_path, make_mail):
         mails = tuple(make_mail(i) for i in range(100))

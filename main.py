@@ -2,20 +2,25 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import logging
 import os
 import re
 import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Dict, Iterable, Iterator, Protocol, Tuple
+from typing import Callable, Dict, Iterable, Iterator, Literal, Protocol, Tuple
 
 from attachment_fetcher import FetchStats, fetch_attachments
 from attachment_indexer import AttachmentIndex
 from markdown_renderer import AttachmentLink, GroupedMail, render_group_markdown, _split_embedded_mail_segments
+from offline_sources import MsgFileSource, PstFileSource
 from outlook_client import FolderSelectorError, LocalOutlookClient, SavedAttachment
 from state_store import StateStore
-from subject_grouper import MailLike, group_key, normalize_subject
+from subject_grouper import AttachmentMeta, MailLike, group_key, normalize_subject
+
+
+logger = logging.getLogger(__name__)
 
 
 class MailSource(Protocol):
@@ -24,6 +29,9 @@ class MailSource(Protocol):
 
 class AttachmentSource(Protocol):
     def save_attachments(self, message_id: str, output_dir: Path) -> Tuple[Path | SavedAttachment, ...]: ...
+
+
+ExportMode = Literal["incremental", "overwrite"]
 
 
 @dataclass(frozen=True)
@@ -215,6 +223,74 @@ def _rollback_staged_attachments(staged_files: tuple[_StagedAttachment, ...]) ->
             staged.backup_path.replace(staged.final_path)
 
 
+def _normalize_attachment_match_key(
+    filename: str | None,
+    content_id: str | None,
+    content_location: str | None,
+) -> tuple[str, str, str]:
+    normalized_name = _safe_attachment_filename(filename or "").lower() if filename else ""
+    normalized_content_id = (content_id or "").strip().lower()
+    normalized_content_location = (content_location or "").strip().lower()
+    return normalized_name, normalized_content_id, normalized_content_location
+
+
+def _saved_attachment_match_candidates(saved_attachment: SavedAttachment) -> tuple[tuple[str, str, str], ...]:
+    primary = _normalize_attachment_match_key(
+        saved_attachment.filename,
+        saved_attachment.content_id,
+        saved_attachment.content_location,
+    )
+    candidates = [primary]
+    saved_path_name = _safe_attachment_filename(saved_attachment.path.name).lower()
+    if saved_path_name and saved_path_name != primary[0]:
+        candidates.append(
+            _normalize_attachment_match_key(
+                saved_path_name,
+                saved_attachment.content_id,
+                saved_attachment.content_location,
+            )
+        )
+    return tuple(candidates)
+
+
+def _match_attachment_meta(
+    attachment_metas: Tuple[AttachmentMeta, ...],
+    saved_attachment: SavedAttachment,
+    used_indexes: set[int],
+) -> AttachmentMeta | None:
+    target_keys = _saved_attachment_match_candidates(saved_attachment)
+    for index, attachment_meta in enumerate(attachment_metas):
+        if index in used_indexes:
+            continue
+        candidate_key = _normalize_attachment_match_key(
+            attachment_meta.filename,
+            attachment_meta.content_id,
+            attachment_meta.content_location,
+        )
+        if candidate_key in target_keys:
+            used_indexes.add(index)
+            return attachment_meta
+
+    for index, attachment_meta in enumerate(attachment_metas):
+        if index in used_indexes:
+            continue
+        if attachment_meta.content_id and saved_attachment.content_id and attachment_meta.content_id == saved_attachment.content_id:
+            used_indexes.add(index)
+            return attachment_meta
+        if attachment_meta.content_location and saved_attachment.content_location and attachment_meta.content_location == saved_attachment.content_location:
+            used_indexes.add(index)
+            return attachment_meta
+
+    for index, attachment_meta in enumerate(attachment_metas):
+        if index in used_indexes:
+            continue
+        if attachment_meta.filename and any(attachment_meta.filename.lower() == target_key[0] for target_key in target_keys if target_key[0]):
+            used_indexes.add(index)
+            return attachment_meta
+
+    return None
+
+
 def _stage_attachment_links(
     mails: tuple[MailLike, ...],
     *,
@@ -233,8 +309,21 @@ def _stage_attachment_links(
             continue
 
         links: list[AttachmentLink] = []
+        used_attachment_meta_indexes: set[int] = set()
         for index, saved_attachment in enumerate(saved):
-            attachment_meta = mail.attachments[index] if index < len(mail.attachments) else None
+            matched_attachment_meta = None
+            used_fallback_index = False
+            if isinstance(saved_attachment, SavedAttachment):
+                matched_attachment_meta = _match_attachment_meta(
+                    mail.attachments,
+                    saved_attachment,
+                    used_attachment_meta_indexes,
+                )
+            attachment_meta = matched_attachment_meta
+            if attachment_meta is None and not isinstance(saved_attachment, SavedAttachment) and index < len(mail.attachments):
+                attachment_meta = mail.attachments[index]
+                used_attachment_meta_indexes.add(index)
+                used_fallback_index = True
             source_path = saved_attachment.path if isinstance(saved_attachment, SavedAttachment) else saved_attachment
             source_path = source_path if source_path.is_absolute() else staging_dir / source_path
             source_resolved = _validate_saved_attachment_path(source_path, staging_dir)
@@ -249,7 +338,11 @@ def _stage_attachment_links(
             is_inline = saved_attachment.is_inline if isinstance(saved_attachment, SavedAttachment) else False
             link = AttachmentLink(
                 path=target_name,
-                display_name=attachment_meta.filename if isinstance(saved_attachment, SavedAttachment) and attachment_meta is not None else source_resolved.name,
+                display_name=(
+                    attachment_meta.filename
+                    if attachment_meta is not None and not used_fallback_index
+                    else source_resolved.name
+                ),
                 content_id=content_id,
                 content_location=content_location,
                 is_inline=is_inline,
@@ -271,6 +364,21 @@ class ExportProgress(Protocol):
     def __call__(self, total: int, processed: int, current_subject: str, message: str) -> None: ...
 
 
+def _notify_progress(
+    progress_callback: ExportProgress | None,
+    total: int,
+    processed: int,
+    current_subject: str,
+    message: str,
+) -> None:
+    if progress_callback is None:
+        return
+    try:
+        progress_callback(total, processed, current_subject, message)
+    except Exception:
+        logger.exception("Progress callback failed")
+
+
 def export_all(
     output_dir: Path,
     state_path: Path,
@@ -281,8 +389,12 @@ def export_all(
     folders: Tuple[str, ...] | None = None,
     timezone_mode: str = "local",
     with_attachments: bool = False,
+    export_mode: ExportMode = "incremental",
     progress_callback: ExportProgress | None = None,
 ) -> ExportStats:
+    if export_mode not in ("incremental", "overwrite"):
+        raise ValueError("export_mode must be incremental or overwrite")
+
     store = StateStore(state_path)
     index = AttachmentIndex(index_path)
     group_state: Dict[str, Dict[str, object]] = {}
@@ -305,7 +417,7 @@ def export_all(
             skipped += 1
             continue
 
-        if store.is_processed(mail.message_id):
+        if export_mode == "incremental" and store.is_processed(mail.message_id):
             skipped += 1
             continue
 
@@ -337,13 +449,13 @@ def export_all(
         rendered_mails = _rendered_mail_range(sorted_mails, timezone_mode=timezone_mode)
         export_filename = _date_range_md_filename(rendered_mails, timezone_mode=timezone_mode)
 
-        if progress_callback is not None:
-            progress_callback(
-                total_groups,
-                group_index - 1,
-                subject,
-                f"Processing {subject} ({group_index}/{total_groups})",
-            )
+        _notify_progress(
+            progress_callback,
+            total_groups,
+            group_index - 1,
+            subject,
+            f"Processing {subject} ({group_index}/{total_groups})",
+        )
 
         if with_attachments and attachment_source is not None:
             with tempfile.TemporaryDirectory(dir=subject_dir, prefix=".attachments_tmp_") as staging_root:
@@ -384,16 +496,19 @@ def export_all(
             old_md.unlink()
         files_written += 1
 
-    store.mark_processed_many((message_id, key) for message_id, key, _ in pending_index_rows)
-    index.add_messages(pending_index_rows)
+    store.mark_processed_many(
+        ((message_id, key) for message_id, key, _ in pending_index_rows),
+        replace=export_mode == "overwrite",
+    )
+    index.add_messages(pending_index_rows, replace=export_mode == "overwrite")
 
-    if progress_callback is not None:
-        progress_callback(
-            total_groups,
-            total_groups,
-            "",
-            f"Export complete: {exported} mails, {files_written} files",
-        )
+    _notify_progress(
+        progress_callback,
+        total_groups,
+        total_groups,
+        "",
+        f"Export complete: {exported} mails, {files_written} files",
+    )
 
     return ExportStats(
         total=total,
@@ -404,10 +519,24 @@ def export_all(
     )
 
 
+def _build_source(source_name: str, input_path: Path | None):
+    if source_name == "outlook":
+        return LocalOutlookClient()
+    if source_name == "msg":
+        if input_path is None:
+            raise ValueError("--input is required when --source=msg")
+        return MsgFileSource(input_path)
+    if source_name == "pst":
+        if input_path is None:
+            raise ValueError("--input is required when --source=pst")
+        return PstFileSource(input_path)
+    raise ValueError(f"unsupported source: {source_name}")
+
+
 def fetch_attachments_on_demand(
     output_dir: Path,
     index_path: Path,
-    source: LocalOutlookClient,
+    source: AttachmentSource,
     by: str,
     value: str,
 ) -> FetchStats:
@@ -440,14 +569,24 @@ def _build_parser() -> argparse.ArgumentParser:
         help="End date YYYY-MM-DD (23:59:59 in selected timezone, inclusive)",
     )
     export_parser.add_argument("--folders", nargs="+", required=False, help="Only export selected Outlook folders (name or path)")
+    export_parser.add_argument("--source", choices=("outlook", "msg", "pst"), default="outlook")
+    export_parser.add_argument("--input", required=False, type=Path, help="Input file or directory for msg/pst sources")
     export_parser.add_argument("--timezone", choices=("local", "utc"), default="local")
     export_parser.add_argument("--with-attachments", action="store_true", help="Download attachments during export")
+    export_parser.add_argument(
+        "--export-mode",
+        choices=("incremental", "overwrite"),
+        default="incremental",
+        help="Export mode: incremental skips processed messages; overwrite regenerates matching exports",
+    )
 
     fetch_parser = sub.add_parser("fetch-attachments", help="Download attachments on demand")
     fetch_parser.add_argument("--output", required=True, type=Path)
     fetch_parser.add_argument("--index", required=True, type=Path)
     fetch_parser.add_argument("--by", required=True, choices=("message-id", "subject-file"))
     fetch_parser.add_argument("--value", required=True)
+    fetch_parser.add_argument("--source", choices=("outlook", "msg", "pst"), default="outlook")
+    fetch_parser.add_argument("--input", required=False, type=Path, help="Input file or directory for msg/pst sources")
 
     return parser
 
@@ -460,6 +599,7 @@ def main(argv: Iterable[str] | None = None) -> int:
         try:
             since_ts = _parse_date_to_ts(args.since, timezone_mode=args.timezone) if args.since else None
             until_ts = _parse_date_to_ts(args.until, end_of_day=True, timezone_mode=args.timezone) if args.until else None
+            source = _build_source(args.source, args.input)
         except ValueError as exc:
             parser.error(str(exc))
 
@@ -471,12 +611,13 @@ def main(argv: Iterable[str] | None = None) -> int:
                 output_dir=args.output,
                 state_path=args.state,
                 index_path=args.index,
-                source=LocalOutlookClient(),
+                source=source,
                 since_ts=since_ts,
                 until_ts=until_ts,
                 folders=folders,
                 timezone_mode=args.timezone,
                 with_attachments=args.with_attachments,
+                export_mode=args.export_mode,
             )
         except FolderSelectorError as exc:
             parser.error(str(exc))
@@ -486,10 +627,14 @@ def main(argv: Iterable[str] | None = None) -> int:
         return 0
 
     if args.command == "fetch-attachments":
+        try:
+            source = _build_source(args.source, args.input)
+        except ValueError as exc:
+            parser.error(str(exc))
         stats = fetch_attachments_on_demand(
             output_dir=args.output,
             index_path=args.index,
-            source=LocalOutlookClient(),
+            source=source,
             by=args.by,
             value=args.value,
         )
