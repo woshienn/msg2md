@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import codecs
 import hashlib
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -95,6 +97,49 @@ def _coerce_bytes(value: Any) -> bytes:
     return bytes(value)
 
 
+_ESCAPED_BYTE_RUN_RE = re.compile(r"(?:\\x[0-9a-fA-F]{2}){2,}")
+
+
+def _decode_msg_text(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return _unescape_if_escaped_text(value)
+
+    raw = _coerce_bytes(value)
+    if not raw:
+        return ""
+
+    for encoding in ("utf-8", "gb18030", "big5", "latin-1"):
+        try:
+            return _unescape_if_escaped_text(raw.decode(encoding))
+        except UnicodeDecodeError:
+            continue
+
+    return _unescape_if_escaped_text(raw.decode("utf-8", errors="replace"))
+
+
+def _unescape_if_escaped_text(text: str) -> str:
+    if "\\x" not in text:
+        return text
+
+    def decode_match(match: re.Match[str]) -> str:
+        try:
+            escaped = codecs.decode(match.group(0), "unicode_escape")
+            raw = escaped.encode("latin-1")
+        except (UnicodeDecodeError, UnicodeEncodeError):
+            return match.group(0)
+
+        for encoding in ("utf-8", "gb18030", "big5", "latin-1"):
+            try:
+                return raw.decode(encoding)
+            except UnicodeDecodeError:
+                continue
+        return match.group(0)
+
+    return _ESCAPED_BYTE_RUN_RE.sub(decode_match, text)
+
+
 def _is_msg_file(path: Path) -> bool:
     return path.is_file() and path.suffix.lower() == ".msg"
 
@@ -169,8 +214,8 @@ class MsgFileSource:
                     sent_ts=_parse_ts(getattr(message, "date", None)),
                     cc_recipients=_split_addresses(getattr(message, "cc", "")),
                     attachments=tuple(attachment_metas),
-                    body_text=str(getattr(message, "body", "") or ""),
-                    body_html=str(getattr(message, "htmlBody", "") or ""),
+                    body_text=_decode_msg_text(getattr(message, "body", "")),
+                    body_html=_decode_msg_text(getattr(message, "htmlBody", "")),
                 )
             finally:
                 close = getattr(message, "close", None)

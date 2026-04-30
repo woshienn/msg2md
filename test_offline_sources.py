@@ -8,6 +8,7 @@ import pytest
 from offline_sources import (
     MsgFileSource,
     PstFileSource,
+    _decode_msg_text,
     _parse_ts,
     _safe_name,
     _split_addresses,
@@ -90,6 +91,36 @@ def test_parse_ts_supports_datetime_and_rfc822():
 
 def test_safe_name_replaces_invalid_characters():
     assert _safe_name('a<>:"/\\|?*\n.txt') == "_____.txt"
+
+
+def test_decode_msg_text_decodes_escaped_byte_sequences():
+    text = "\\xe5\\x88\\x9a"
+    assert _decode_msg_text(text) == "刚"
+
+
+def test_decode_msg_text_decodes_escaped_byte_sequences_inside_multiline_text():
+    text = "hello\n\\xe5\\x88\\x9a\nworld"
+    assert _decode_msg_text(text) == "hello\n刚\nworld"
+
+
+def test_decode_msg_text_keeps_literal_escape_text():
+    text = "path C:\\xZZ and 中文"
+    assert _decode_msg_text(text) == text
+
+
+def test_decode_msg_text_keeps_single_literal_hex_escape():
+    text = "literal \\x41 token"
+    assert _decode_msg_text(text) == text
+
+
+def test_decode_msg_text_keeps_windows_like_literal_hex_path():
+    text = "C:\\x86\\app"
+    assert _decode_msg_text(text) == text
+
+
+def test_decode_msg_text_keeps_real_newlines():
+    text = "line1\nline2"
+    assert _decode_msg_text(text) == "line1\nline2"
 
 
 def test_stable_message_id_uses_fallback_hash_when_missing():
