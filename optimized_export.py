@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Iterator, List, Protocol, Tuple
 
-from main import ExportStats, export_all
+from main import ExportMode, ExportStats, export_all
 from outlook_client import LocalOutlookClient, SavedAttachment
 from state_store import StateStore
 from subject_grouper import MailLike
@@ -82,6 +82,7 @@ class StreamingExporter:
         folders: Tuple[str, ...] | None = None,
         timezone_mode: str = "local",
         with_attachments: bool = False,
+        export_mode: ExportMode = "incremental",
         progress_callback: ExportProgress | None = None,
     ) -> StreamingExportStats:
         """Export emails in streaming batches with progress tracking.
@@ -91,6 +92,9 @@ class StreamingExporter:
         main.py's export_all() for full correctness.
         """
         import time
+
+        if export_mode != "incremental":
+            raise ValueError("Streaming export only supports incremental mode")
 
         store = StateStore(state_path)
         output_dir.mkdir(parents=True, exist_ok=True)
@@ -111,6 +115,7 @@ class StreamingExporter:
                 since_ts,
                 until_ts,
                 folders,
+                export_mode,
             ),
             start=1,
         ):
@@ -140,6 +145,7 @@ class StreamingExporter:
                     folders=None,
                     timezone_mode=timezone_mode,
                     with_attachments=with_attachments,
+                    export_mode=export_mode,
                     progress_callback=None,
                 )
                 total_exported += stats.exported
@@ -181,6 +187,7 @@ class StreamingExporter:
         since_ts: int | None,
         until_ts: int | None,
         folders: Tuple[str, ...] | None,
+        export_mode: ExportMode,
     ) -> Iterator[List[MailLike]]:
         """Iterate through mails in batch-sized chunks."""
         current_batch: List[MailLike] = []
@@ -192,7 +199,7 @@ class StreamingExporter:
             if until_ts is not None and mail.sent_ts > until_ts:
                 continue
 
-            if store.is_processed(mail.message_id):
+            if export_mode == "incremental" and store.is_processed(mail.message_id):
                 continue
 
             current_batch.append(mail)

@@ -31,18 +31,21 @@ class AttachmentIndex:
         self._save()
         return True
 
-    def add_messages(self, rows: Iterable[tuple[str, str, str]]) -> int:
+    def add_messages(self, rows: Iterable[tuple[str, str, str]], *, replace: bool = False) -> int:
         next_items: Dict[str, IndexedMessage] = dict(self._items)
         written = 0
 
         for message_id, group_key, subject in rows:
-            if message_id in next_items:
-                continue
-            next_items[message_id] = IndexedMessage(
+            next_item = IndexedMessage(
                 message_id=message_id,
                 group_key=group_key,
                 subject=subject,
             )
+            if not replace and message_id in next_items:
+                continue
+            if next_items.get(message_id) == next_item:
+                continue
+            next_items[message_id] = next_item
             written += 1
 
         if written == 0:

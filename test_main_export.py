@@ -587,6 +587,78 @@ def test_export_all_skips_already_processed_messages(tmp_path: Path):
     assert second.files_written == 0
 
 
+def test_export_all_overwrite_reexports_processed_messages(tmp_path: Path):
+    output_dir = tmp_path / "out"
+    state_path = tmp_path / "state" / "state.json"
+    index_path = tmp_path / "state" / "attachment-index.json"
+
+    export_all(
+        output_dir=output_dir,
+        state_path=state_path,
+        index_path=index_path,
+        source=FakeMailSource(
+            mails=(
+                _mail("1", "Topic", "a@example.com", ("b@example.com",), 1_700_000_000, body_text="old body"),
+            )
+        ),
+        timezone_mode="utc",
+    )
+
+    second = export_all(
+        output_dir=output_dir,
+        state_path=state_path,
+        index_path=index_path,
+        source=FakeMailSource(
+            mails=(
+                _mail("1", "Topic", "a@example.com", ("b@example.com",), 1_700_000_000, body_text="new body"),
+            )
+        ),
+        timezone_mode="utc",
+        export_mode="overwrite",
+    )
+
+    assert second.exported == 1
+    assert second.skipped == 0
+    md_file = _only_md_file(output_dir / "topic")
+    content = md_file.read_text(encoding="utf-8")
+    assert "new body" in content
+    assert "old body" not in content
+
+
+def test_export_all_overwrite_updates_state_and_index_for_changed_subject(tmp_path: Path):
+    output_dir = tmp_path / "out"
+    state_path = tmp_path / "state" / "state.json"
+    index_path = tmp_path / "state" / "attachment-index.json"
+
+    export_all(
+        output_dir=output_dir,
+        state_path=state_path,
+        index_path=index_path,
+        source=FakeMailSource(
+            mails=(
+                _mail("1", "Old", "a@example.com", ("b@example.com",), 1_700_000_000),
+            )
+        ),
+        timezone_mode="utc",
+    )
+    export_all(
+        output_dir=output_dir,
+        state_path=state_path,
+        index_path=index_path,
+        source=FakeMailSource(
+            mails=(
+                _mail("1", "New", "a@example.com", ("b@example.com",), 1_700_000_000),
+            )
+        ),
+        timezone_mode="utc",
+        export_mode="overwrite",
+    )
+
+    index = AttachmentIndex(index_path)
+    assert index.message_ids_for_group("new") == ("1",)
+    assert index.message_ids_for_group("old") == ()
+
+
 def test_export_all_appends_new_message_to_existing_subject_file_on_next_run(tmp_path: Path):
     output_dir = tmp_path / "out"
     state_path = tmp_path / "state" / "state.json"

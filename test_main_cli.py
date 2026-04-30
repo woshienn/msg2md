@@ -29,6 +29,7 @@ def test_main_export_command(monkeypatch, capsys, tmp_path: Path):
         folders=None,
         timezone_mode="local",
         with_attachments=False,
+        export_mode="incremental",
     ):
         called["output_dir"] = output_dir
         called["state_path"] = state_path
@@ -39,6 +40,7 @@ def test_main_export_command(monkeypatch, capsys, tmp_path: Path):
         called["folders"] = folders
         called["timezone_mode"] = timezone_mode
         called["with_attachments"] = with_attachments
+        called["export_mode"] = export_mode
         return ExportStats(total=3, exported=2, skipped=1, files_written=1, attachments_downloaded=4)
 
     monkeypatch.setattr("main.export_all", _fake_export_all)
@@ -62,6 +64,8 @@ def test_main_export_command(monkeypatch, capsys, tmp_path: Path):
             "--timezone",
             "utc",
             "--with-attachments",
+            "--export-mode",
+            "overwrite",
         ]
     )
 
@@ -76,6 +80,7 @@ def test_main_export_command(monkeypatch, capsys, tmp_path: Path):
     assert called["folders"] == ("Inbox", "Archive/2026")
     assert called["timezone_mode"] == "utc"
     assert called["with_attachments"] is True
+    assert called["export_mode"] == "overwrite"
 
 
 def test_main_export_defaults_to_local_timezone(monkeypatch, tmp_path: Path):
@@ -102,6 +107,7 @@ def test_main_export_defaults_to_local_timezone(monkeypatch, tmp_path: Path):
     assert code == 0
     assert called["timezone_mode"] == "local"
     assert called["with_attachments"] is False
+    assert called["export_mode"] == "incremental"
 
 
 def test_main_export_help_shows_date_boundary_descriptions(capsys):
@@ -118,6 +124,9 @@ def test_main_export_help_shows_date_boundary_descriptions(capsys):
     assert "23:59:59 in selected timezone" in out
     assert "--timezone" in out
     assert "--with-attachments" in out
+    assert "--export-mode" in out
+    assert "incremental" in out
+    assert "overwrite" in out
     assert "--folders" in out
     assert "--source" in out
     assert "--input" in out

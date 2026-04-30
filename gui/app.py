@@ -14,10 +14,10 @@ import tkinter as tk
 from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, messagebox, scrolledtext, ttk
-from typing import Any, Tuple
+from typing import Any, Tuple, cast
 
 from gui.worker import CompleteMessage, ExportWorker, ProgressMessage, _normalize_source_input
-from main import _parse_date_to_ts
+from main import ExportMode, _parse_date_to_ts
 
 logger = logging.getLogger(__name__)
 
@@ -157,12 +157,26 @@ class Msg2mdApp:
             variable=self._var_with_attachments,
         ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(5, 0))
 
+        self._var_export_mode = tk.StringVar(value="incremental")
+        ttk.Radiobutton(
+            frame_options,
+            text="Incremental export (skip processed)",
+            variable=self._var_export_mode,
+            value="incremental",
+        ).grid(row=2, column=0, columnspan=2, sticky="w", pady=(5, 0))
+        ttk.Radiobutton(
+            frame_options,
+            text="Overwrite export (regenerate matching exports)",
+            variable=self._var_export_mode,
+            value="overwrite",
+        ).grid(row=3, column=0, columnspan=2, sticky="w", pady=(5, 0))
+
         self._var_use_streaming = tk.BooleanVar(value=True)
         ttk.Checkbutton(
             frame_options,
             text="Use streaming mode (recommended for 1000+ emails)",
             variable=self._var_use_streaming,
-        ).grid(row=2, column=0, columnspan=2, sticky="w", pady=(5, 0))
+        ).grid(row=4, column=0, columnspan=2, sticky="w", pady=(5, 0))
 
         # Folder selection
         frame_folders = ttk.LabelFrame(parent, text="Folders (optional, one per line)", padding=10)
@@ -345,9 +359,16 @@ class Msg2mdApp:
 
         return output_dir, state_path, index_path, source_name, input_path, since_ts, until_ts, folders
 
+    def _selected_export_mode(self) -> ExportMode:
+        value = self._var_export_mode.get()
+        if value not in ("incremental", "overwrite"):
+            raise ValueError("Export mode must be incremental or overwrite")
+        return cast(ExportMode, value)
+
     def _start_export(self) -> None:
         try:
             output_dir, state_path, index_path, source_name, input_path, since_ts, until_ts, folders = self._validate_inputs()
+            export_mode = self._selected_export_mode()
         except ValueError as exc:
             messagebox.showerror("Validation Error", str(exc))
             return
@@ -370,6 +391,7 @@ class Msg2mdApp:
             folders=folders,
             timezone_mode=self._var_timezone.get(),
             with_attachments=self._var_with_attachments.get(),
+            export_mode=export_mode,
             use_streaming=self._var_use_streaming.get(),
             batch_size=1000,
             progress_queue=self._progress_queue,

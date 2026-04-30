@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Tuple
 
-from main import ExportProgress, _build_source, export_all
+from main import ExportMode, ExportProgress, _build_source, export_all
 from optimized_export import StreamingExporter, StreamingExportStats
 from outlook_client import FolderSelectorError
 
@@ -69,6 +69,7 @@ class ExportWorker(threading.Thread):
         folders: Tuple[str, ...] | None,
         timezone_mode: str,
         with_attachments: bool,
+        export_mode: ExportMode,
         use_streaming: bool,
         batch_size: int,
         progress_queue: queue.Queue[ProgressMessage],
@@ -85,6 +86,7 @@ class ExportWorker(threading.Thread):
         self._folders = folders
         self._timezone_mode = timezone_mode
         self._with_attachments = with_attachments
+        self._export_mode = export_mode
         self._use_streaming = use_streaming
         self._batch_size = batch_size
         self._progress_queue = progress_queue
@@ -124,7 +126,7 @@ class ExportWorker(threading.Thread):
 
         try:
             source = _build_source(self._source_name, self._input_path)
-            if self._use_streaming:
+            if self._use_streaming and self._export_mode == "incremental":
                 stats = self._exporter.export_streaming(
                     output_dir=self._output_dir,
                     state_path=self._state_path,
@@ -135,6 +137,7 @@ class ExportWorker(threading.Thread):
                     folders=self._folders,
                     timezone_mode=self._timezone_mode,
                     with_attachments=self._with_attachments,
+                    export_mode=self._export_mode,
                     progress_callback=_on_progress,
                 )
             else:
@@ -148,6 +151,7 @@ class ExportWorker(threading.Thread):
                     folders=self._folders,
                     timezone_mode=self._timezone_mode,
                     with_attachments=self._with_attachments,
+                    export_mode=self._export_mode,
                     progress_callback=_on_progress,
                 )
                 stats = StreamingExportStats(

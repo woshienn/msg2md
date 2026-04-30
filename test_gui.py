@@ -33,6 +33,7 @@ class TestGuiLayout:
             assert app._scroll_window_id is not None
             assert app._status_bar.master is root
             assert app._scroll_content.master is app._scroll_canvas
+            assert app._var_export_mode.get() == "incremental"
         finally:
             root.destroy()
 
@@ -53,6 +54,7 @@ class TestExportWorker:
             folders=None,
             timezone_mode="local",
             with_attachments=False,
+            export_mode="incremental",
             use_streaming=True,
             batch_size=100,
             progress_queue=progress_q,
@@ -63,6 +65,7 @@ class TestExportWorker:
         assert worker._complete_queue is complete_q
         assert worker._source_name == "outlook"
         assert worker._input_path is None
+        assert worker._export_mode == "incremental"
         assert not worker.is_alive()
 
 

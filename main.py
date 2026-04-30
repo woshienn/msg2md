@@ -8,7 +8,7 @@ import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Dict, Iterable, Iterator, Protocol, Tuple
+from typing import Callable, Dict, Iterable, Iterator, Literal, Protocol, Tuple
 
 from attachment_fetcher import FetchStats, fetch_attachments
 from attachment_indexer import AttachmentIndex
@@ -25,6 +25,9 @@ class MailSource(Protocol):
 
 class AttachmentSource(Protocol):
     def save_attachments(self, message_id: str, output_dir: Path) -> Tuple[Path | SavedAttachment, ...]: ...
+
+
+ExportMode = Literal["incremental", "overwrite"]
 
 
 @dataclass(frozen=True)
@@ -282,8 +285,12 @@ def export_all(
     folders: Tuple[str, ...] | None = None,
     timezone_mode: str = "local",
     with_attachments: bool = False,
+    export_mode: ExportMode = "incremental",
     progress_callback: ExportProgress | None = None,
 ) -> ExportStats:
+    if export_mode not in ("incremental", "overwrite"):
+        raise ValueError("export_mode must be incremental or overwrite")
+
     store = StateStore(state_path)
     index = AttachmentIndex(index_path)
     group_state: Dict[str, Dict[str, object]] = {}
@@ -306,7 +313,7 @@ def export_all(
             skipped += 1
             continue
 
-        if store.is_processed(mail.message_id):
+        if export_mode == "incremental" and store.is_processed(mail.message_id):
             skipped += 1
             continue
 
@@ -385,8 +392,11 @@ def export_all(
             old_md.unlink()
         files_written += 1
 
-    store.mark_processed_many((message_id, key) for message_id, key, _ in pending_index_rows)
-    index.add_messages(pending_index_rows)
+    store.mark_processed_many(
+        ((message_id, key) for message_id, key, _ in pending_index_rows),
+        replace=export_mode == "overwrite",
+    )
+    index.add_messages(pending_index_rows, replace=export_mode == "overwrite")
 
     if progress_callback is not None:
         progress_callback(
@@ -459,6 +469,12 @@ def _build_parser() -> argparse.ArgumentParser:
     export_parser.add_argument("--input", required=False, type=Path, help="Input file or directory for msg/pst sources")
     export_parser.add_argument("--timezone", choices=("local", "utc"), default="local")
     export_parser.add_argument("--with-attachments", action="store_true", help="Download attachments during export")
+    export_parser.add_argument(
+        "--export-mode",
+        choices=("incremental", "overwrite"),
+        default="incremental",
+        help="Export mode: incremental skips processed messages; overwrite regenerates matching exports",
+    )
 
     fetch_parser = sub.add_parser("fetch-attachments", help="Download attachments on demand")
     fetch_parser.add_argument("--output", required=True, type=Path)
@@ -497,6 +513,7 @@ def main(argv: Iterable[str] | None = None) -> int:
                 folders=folders,
                 timezone_mode=args.timezone,
                 with_attachments=args.with_attachments,
+                export_mode=args.export_mode,
             )
         except FolderSelectorError as exc:
             parser.error(str(exc))

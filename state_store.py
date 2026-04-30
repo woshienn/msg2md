@@ -33,12 +33,14 @@ class StateStore:
         self._save(self._state)
         return True
 
-    def mark_processed_many(self, rows: Iterable[tuple[str, str]]) -> int:
+    def mark_processed_many(self, rows: Iterable[tuple[str, str]], *, replace: bool = False) -> int:
         next_processed: Dict[str, str] = dict(self._state.processed)
         written = 0
 
         for message_id, group_key in rows:
-            if message_id in next_processed:
+            if not replace and message_id in next_processed:
+                continue
+            if next_processed.get(message_id) == group_key:
                 continue
             next_processed[message_id] = group_key
             written += 1
