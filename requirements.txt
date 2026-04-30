@@ -1,8 +1,6 @@
-# Runtime Python dependencies
+# Runtime dependencies for a clean Python install
 extract-msg
 pywin32; platform_system == "Windows"
 
-# Test/development dependency
-pytest
-
-# Optional PST support also requires external `readpst` from libpst on PATH.
+# PST support also requires external `readpst` from libpst on PATH.
+# Testing tools such as pytest should be installed separately when needed.

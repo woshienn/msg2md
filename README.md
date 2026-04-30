@@ -22,16 +22,47 @@ Implemented:
 ## Requirements
 
 - Python 3.12+
-- pytest
-- Windows + Outlook (for real export/fetch)
-- `pywin32` (for real Outlook COM integration)
-- `extract-msg` (for offline `.msg` export)
-- `readpst` from `libpst` (optional, for offline `.pst` export)
+- Windows + Outlook (for real export/fetch with `--source outlook`)
+- `readpst` from `libpst` (optional, only for offline `.pst` export)
 
-## Install (Windows)
+## Install with a clean Python environment
+
+Create and activate a fresh virtual environment first.
+
+### Windows (PowerShell)
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+```
+
+### Windows (cmd)
+
+```bat
+py -3.12 -m venv .venv
+.\.venv\Scripts\activate.bat
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+```
+
+### macOS / Linux
 
 ```bash
-pip install pywin32 extract-msg
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+```
+
+Notes:
+- `requirements.txt` contains runtime Python packages only.
+- `pywin32` is installed only on Windows.
+- If you want to run tests in a fresh environment, install pytest separately:
+
+```bash
+python -m pip install pytest
 ```
 
 Optional PST support requires the `readpst` command from `libpst`:
