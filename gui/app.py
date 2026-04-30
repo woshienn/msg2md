@@ -25,11 +25,18 @@ logger = logging.getLogger(__name__)
 class Msg2mdApp:
     """Main GUI application window."""
 
+    _SECTION_PADX = 12
+    _SECTION_PADY = 8
+    _INNER_PADY = 6
+
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         self.root.title("msg2md - Outlook Email Exporter")
         self.root.geometry("800x700")
         self.root.minsize(700, 500)
+
+        self._style = ttk.Style(self.root)
+        self._configure_styles()
 
         self._worker: ExportWorker | None = None
         self._progress_queue: queue.Queue[ProgressMessage] = queue.Queue(maxsize=100)
@@ -51,8 +58,16 @@ class Msg2mdApp:
                 "Running on other platforms will fail when starting export.",
             )
 
+    def _configure_styles(self) -> None:
+        self._style.configure("Section.TLabelframe.Label", font=("TkDefaultFont", 10, "bold"))
+        self._style.configure("Hint.TLabel", foreground="#666666")
+        self._style.configure("Status.TLabel", anchor="w", padding=(8, 5))
+
+    def _hint_label(self, parent: tk.Widget, text: str, *, wraplength: int = 320) -> ttk.Label:
+        return ttk.Label(parent, text=text, style="Hint.TLabel", wraplength=wraplength, justify="left")
+
     def _build_ui(self) -> None:
-        padding = {"padx": 10, "pady": 5}
+        padding = {"padx": self._SECTION_PADX, "pady": self._SECTION_PADY}
 
         scroll_frame = ttk.Frame(self.root)
         scroll_frame.pack(fill="both", expand=True)
@@ -78,169 +93,187 @@ class Msg2mdApp:
         self._scroll_canvas.bind("<Configure>", self._on_scroll_canvas_configure)
 
         parent = self._scroll_content
+        parent.columnconfigure(0, weight=1)
+        parent.rowconfigure(6, weight=1)
 
-        # Output directory
-        frame_output = ttk.LabelFrame(parent, text="Output Directory", padding=10)
-        frame_output.pack(fill="x", **padding)
+        header = ttk.Frame(parent)
+        header.grid(row=0, column=0, sticky="ew", padx=16, pady=(16, 8))
+        header.columnconfigure(0, weight=1)
+        ttk.Label(header, text="Export Outlook email to Markdown", font=("TkDefaultFont", 13, "bold")).grid(
+            row=0, column=0, sticky="w"
+        )
+        self._hint_label(
+            header,
+            "Choose output and source first. Filters are optional.",
+            wraplength=720,
+        ).grid(row=1, column=0, sticky="ew", pady=(4, 0))
+
+        frame_output = ttk.LabelFrame(parent, text="Output Directory", padding=10, style="Section.TLabelframe")
+        frame_output.grid(row=1, column=0, sticky="ew", padx=16, pady=(0, 8))
+        frame_output.columnconfigure(0, weight=1)
 
         self._var_output = tk.StringVar()
-        ttk.Entry(frame_output, textvariable=self._var_output).pack(
-            side="left", fill="x", expand=True
-        )
-        ttk.Button(frame_output, text="Browse...", command=self._browse_output).pack(
-            side="right", padx=(5, 0)
+        ttk.Entry(frame_output, textvariable=self._var_output).grid(row=0, column=0, sticky="ew")
+        ttk.Button(frame_output, text="Browse...", command=self._browse_output, width=12).grid(
+            row=0, column=1, padx=(8, 0)
         )
 
-        # Source selection
-        frame_source = ttk.LabelFrame(parent, text="Source", padding=10)
-        frame_source.pack(fill="x", **padding)
+        body = ttk.Frame(parent)
+        body.grid(row=2, column=0, sticky="nsew", padx=16, pady=(0, 8))
+        body.columnconfigure(0, weight=1)
+        body.columnconfigure(1, weight=1)
+
+        frame_source = ttk.LabelFrame(body, text="Source", padding=10, style="Section.TLabelframe")
+        frame_source.grid(row=0, column=0, sticky="nsew", padx=(0, 8), pady=(0, 8))
+        frame_source.columnconfigure(1, weight=1)
 
         self._var_source = tk.StringVar(value="outlook")
-        ttk.Label(frame_source, text="Type:").grid(row=0, column=0, sticky="w")
+        ttk.Label(frame_source, text="Type").grid(row=0, column=0, sticky="w")
         self._combo_source = ttk.Combobox(
             frame_source,
             textvariable=self._var_source,
             values=("outlook", "msg", "pst"),
             state="readonly",
-            width=12,
+            width=16,
         )
-        self._combo_source.grid(row=0, column=1, sticky="w", padx=(5, 10))
+        self._combo_source.grid(row=0, column=1, sticky="w", padx=(8, 0))
         self._combo_source.bind("<<ComboboxSelected>>", lambda _event: self._update_source_controls())
 
-        ttk.Label(frame_source, text="Input:").grid(row=1, column=0, sticky="w", pady=(8, 0))
+        ttk.Label(frame_source, text="Path").grid(row=1, column=0, sticky="w", pady=(10, 0))
         self._var_input = tk.StringVar()
         self._entry_input = ttk.Entry(frame_source, textvariable=self._var_input)
-        self._entry_input.grid(row=1, column=1, sticky="ew", padx=(5, 10), pady=(8, 0))
-        self._btn_input_browse = ttk.Button(frame_source, text="Browse...", command=self._browse_source_input)
-        self._btn_input_browse.grid(row=1, column=2, sticky="w", pady=(8, 0))
-        ttk.Label(
+        self._entry_input.grid(row=1, column=1, sticky="ew", padx=(8, 8), pady=(10, 0))
+        self._btn_input_browse = ttk.Button(frame_source, text="Browse...", command=self._browse_source_input, width=12)
+        self._btn_input_browse.grid(row=1, column=2, sticky="w", pady=(10, 0))
+        self._hint_label(
             frame_source,
-            text="MSG accepts a file or directory. PST accepts a single .pst file.",
-            foreground="gray",
-        ).grid(row=2, column=0, columnspan=3, sticky="w", pady=(4, 0))
-        frame_source.columnconfigure(1, weight=1)
+            "MSG accepts a file or directory. PST accepts a single .pst file.",
+            wraplength=320,
+        ).grid(row=2, column=0, columnspan=3, sticky="ew", pady=(6, 0))
 
-        # Date range
-        frame_dates = ttk.LabelFrame(parent, text="Date Range (optional)", padding=10)
-        frame_dates.pack(fill="x", **padding)
+        frame_dates = ttk.LabelFrame(body, text="Date Range (optional)", padding=10, style="Section.TLabelframe")
+        frame_dates.grid(row=0, column=1, sticky="nsew", padx=(8, 0), pady=(0, 8))
+        frame_dates.columnconfigure(1, weight=1)
+        frame_dates.columnconfigure(3, weight=1)
 
-        ttk.Label(frame_dates, text="Since:").grid(row=0, column=0, sticky="w")
         self._var_since = tk.StringVar()
-        ttk.Entry(frame_dates, textvariable=self._var_since, width=12).grid(
-            row=0, column=1, padx=(5, 15), sticky="w"
-        )
-        ttk.Label(frame_dates, text="YYYY-MM-DD").grid(row=0, column=2, sticky="w")
-
-        ttk.Label(frame_dates, text="Until:").grid(row=1, column=0, sticky="w", pady=(5, 0))
         self._var_until = tk.StringVar()
-        ttk.Entry(frame_dates, textvariable=self._var_until, width=12).grid(
-            row=1, column=1, padx=(5, 15), pady=(5, 0), sticky="w"
+        ttk.Label(frame_dates, text="Since").grid(row=0, column=0, sticky="w")
+        ttk.Entry(frame_dates, textvariable=self._var_since).grid(row=0, column=1, sticky="ew", padx=(8, 12))
+        ttk.Label(frame_dates, text="Until").grid(row=0, column=2, sticky="w")
+        ttk.Entry(frame_dates, textvariable=self._var_until).grid(row=0, column=3, sticky="ew", padx=(8, 0))
+        self._hint_label(frame_dates, "Use YYYY-MM-DD format.", wraplength=320).grid(
+            row=1, column=0, columnspan=4, sticky="ew", pady=(6, 0)
         )
-        ttk.Label(frame_dates, text="YYYY-MM-DD").grid(row=1, column=2, pady=(5, 0), sticky="w")
 
-        # Options
-        frame_options = ttk.LabelFrame(parent, text="Options", padding=10)
-        frame_options.pack(fill="x", **padding)
-
-        self._var_timezone = tk.StringVar(value="local")
-        ttk.Radiobutton(
-            frame_options, text="Local timezone", variable=self._var_timezone, value="local"
-        ).grid(row=0, column=0, sticky="w")
-        ttk.Radiobutton(
-            frame_options, text="UTC", variable=self._var_timezone, value="utc"
-        ).grid(row=0, column=1, sticky="w", padx=(10, 0))
+        frame_behavior = ttk.LabelFrame(body, text="Export Behavior", padding=10, style="Section.TLabelframe")
+        frame_behavior.grid(row=1, column=0, sticky="nsew", padx=(0, 8), pady=(0, 8))
+        frame_behavior.columnconfigure(0, weight=1)
 
         self._var_with_attachments = tk.BooleanVar(value=True)
-        ttk.Checkbutton(
-            frame_options,
-            text="Export attachments",
-            variable=self._var_with_attachments,
-        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(5, 0))
-
         self._var_export_mode = tk.StringVar(value="incremental")
+        self._var_use_streaming = tk.BooleanVar(value=True)
         ttk.Radiobutton(
-            frame_options,
+            frame_behavior,
             text="Incremental export (skip processed)",
             variable=self._var_export_mode,
             value="incremental",
-        ).grid(row=2, column=0, columnspan=2, sticky="w", pady=(5, 0))
+        ).grid(row=0, column=0, sticky="w")
         ttk.Radiobutton(
-            frame_options,
+            frame_behavior,
             text="Overwrite export (regenerate matching exports)",
             variable=self._var_export_mode,
             value="overwrite",
-        ).grid(row=3, column=0, columnspan=2, sticky="w", pady=(5, 0))
-
-        self._var_use_streaming = tk.BooleanVar(value=True)
+        ).grid(row=1, column=0, sticky="w", pady=(6, 0))
         ttk.Checkbutton(
-            frame_options,
+            frame_behavior,
+            text="Export attachments",
+            variable=self._var_with_attachments,
+        ).grid(row=2, column=0, sticky="w", pady=(10, 0))
+        ttk.Checkbutton(
+            frame_behavior,
             text="Use streaming mode (recommended for 1000+ emails)",
             variable=self._var_use_streaming,
-        ).grid(row=4, column=0, columnspan=2, sticky="w", pady=(5, 0))
+        ).grid(row=3, column=0, sticky="w", pady=(6, 0))
 
-        # Folder selection
-        frame_folders = ttk.LabelFrame(parent, text="Folders (optional, one per line)", padding=10)
-        frame_folders.pack(fill="x", **padding)
+        frame_time = ttk.LabelFrame(body, text="Time Handling", padding=10, style="Section.TLabelframe")
+        frame_time.grid(row=1, column=1, sticky="nsew", padx=(8, 0), pady=(0, 8))
+        frame_time.columnconfigure(0, weight=1)
+        frame_time.columnconfigure(1, weight=1)
 
-        self._text_folders = tk.Text(frame_folders, height=4, wrap="none")
+        self._var_timezone = tk.StringVar(value="local")
+        ttk.Radiobutton(frame_time, text="Local timezone", variable=self._var_timezone, value="local").grid(
+            row=0, column=0, sticky="w"
+        )
+        ttk.Radiobutton(frame_time, text="UTC", variable=self._var_timezone, value="utc").grid(
+            row=0, column=1, sticky="w", padx=(12, 0)
+        )
+
+        frame_folders = ttk.LabelFrame(body, text="Folder Filter (Outlook only)", padding=10, style="Section.TLabelframe")
+        frame_folders.grid(row=2, column=0, sticky="nsew", padx=(0, 8), pady=(0, 8))
+
+        self._text_folders = tk.Text(frame_folders, height=5, wrap="word")
         self._text_folders.pack(fill="both", expand=True)
-        ttk.Label(
+        self._hint_label(
             frame_folders,
-            text="Examples: Inbox, Sent Items, Archive/2025",
-            foreground="gray",
-        ).pack(anchor="w", pady=(2, 0))
+            "Examples: Inbox, Sent Items, Archive/2025",
+            wraplength=320,
+        ).pack(anchor="w", fill="x", pady=(4, 0))
 
-        # Progress
-        frame_progress = ttk.LabelFrame(parent, text="Progress", padding=10)
-        frame_progress.pack(fill="x", **padding)
+        frame_options = ttk.LabelFrame(body, text="Options", padding=10, style="Section.TLabelframe")
+        frame_options.grid(row=2, column=1, sticky="nsew", padx=(8, 0), pady=(0, 8))
+        frame_options.columnconfigure(0, weight=1)
+        self._hint_label(
+            frame_options,
+            "Use Outlook folders only when source is Outlook. MSG and PST ignore folder filtering.",
+            wraplength=320,
+        ).grid(row=0, column=0, sticky="ew")
+
+        frame_progress = ttk.LabelFrame(parent, text="Progress", padding=10, style="Section.TLabelframe")
+        frame_progress.grid(row=3, column=0, sticky="ew", padx=16, pady=(0, 8))
 
         self._var_progress = tk.StringVar(value="Ready")
-        ttk.Label(frame_progress, textvariable=self._var_progress).pack(anchor="w")
-
-        self._progress_bar = ttk.Progressbar(
-            frame_progress, mode="determinate", maximum=100
+        ttk.Label(frame_progress, textvariable=self._var_progress, wraplength=720, justify="left").pack(anchor="w", fill="x")
+        self._progress_bar = ttk.Progressbar(frame_progress, mode="determinate", maximum=100)
+        self._progress_bar.pack(fill="x", pady=(6, 0))
+        self._hint_label(frame_progress, "Detailed activity appears in the log below.", wraplength=720).pack(
+            anchor="w", fill="x", pady=(6, 0)
         )
-        self._progress_bar.pack(fill="x", pady=(5, 0))
 
-        # Action buttons
         frame_buttons = ttk.Frame(parent)
-        frame_buttons.pack(fill="x", **padding)
+        frame_buttons.grid(row=4, column=0, sticky="ew", padx=16, pady=(0, 8))
+        frame_buttons.columnconfigure(2, weight=1)
 
-        self._btn_start = ttk.Button(
-            frame_buttons, text="Start Export", command=self._start_export
-        )
-        self._btn_start.pack(side="left", padx=(0, 5))
+        self._btn_start = ttk.Button(frame_buttons, text="Start Export", command=self._start_export, width=16)
+        self._btn_start.grid(row=0, column=0, sticky="w")
+        self._btn_stop = ttk.Button(frame_buttons, text="Stop", command=self._stop_export, state="disabled", width=12)
+        self._btn_stop.grid(row=0, column=1, sticky="w", padx=(8, 0))
+        self._hint_label(frame_buttons, "Ready to export", wraplength=320).grid(row=0, column=2, sticky="e")
 
-        self._btn_stop = ttk.Button(
-            frame_buttons, text="Stop", command=self._stop_export, state="disabled"
-        )
-        self._btn_stop.pack(side="left")
+        frame_log = ttk.LabelFrame(parent, text="Activity Log", padding=10, style="Section.TLabelframe")
+        frame_log.grid(row=6, column=0, sticky="nsew", padx=16, pady=(0, 16))
 
-        # Log output
-        frame_log = ttk.LabelFrame(parent, text="Log", padding=10)
-        frame_log.pack(fill="both", expand=True, **padding)
-
-        self._text_log = scrolledtext.ScrolledText(
-            frame_log, height=10, state="disabled", wrap="word"
-        )
+        self._text_log = scrolledtext.ScrolledText(frame_log, height=12, state="disabled", wrap="word")
         self._text_log.pack(fill="both", expand=True)
 
         for widget in (
             self._scroll_canvas,
             parent,
+            body,
             frame_output,
             frame_source,
             frame_dates,
-            frame_options,
+            frame_behavior,
+            frame_time,
             frame_folders,
+            frame_options,
             frame_progress,
             frame_buttons,
             frame_log,
         ):
             self._bind_scrollable_widget(widget)
 
-        # Status bar
-        self._status_bar = ttk.Label(self.root, text="Ready", relief="sunken", anchor="w")
+        self._status_bar = ttk.Label(self.root, text="Ready", style="Status.TLabel")
         self._status_bar.pack(fill="x", side="bottom")
         self._update_source_controls()
 

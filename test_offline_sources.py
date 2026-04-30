@@ -5,15 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from offline_sources import (
-    MsgFileSource,
-    PstFileSource,
-    _decode_msg_text,
-    _parse_ts,
-    _safe_name,
-    _split_addresses,
-    _stable_message_id,
-)
+from offline_sources import MsgFileSource, PstFileSource, _decode_msg_text, _parse_ts, _safe_name, _split_addresses, _stable_message_id
 
 
 class _FakePstAttachment:
@@ -161,6 +153,47 @@ def test_msg_source_accepts_single_msg_file(monkeypatch, tmp_path: Path):
     assert mails[0].subject == "Subject"
 
 
+def test_msg_source_marks_content_location_attachment_inline(monkeypatch, tmp_path: Path):
+    msg_path = tmp_path / "sample.msg"
+    msg_path.write_text("msg", encoding="utf-8")
+
+    class _FakeAttachment:
+        longFilename = "inline.png"
+        filename = "inline.png"
+        data = b"png"
+        cid = None
+        contentLocation = "inline.png"
+
+    class _FakeMessage:
+        attachments = (_FakeAttachment(),)
+        message_id = ""
+        subject = "Subject"
+        sender = "Sender"
+        to = "to@example.com"
+        cc = ""
+        date = datetime(2026, 4, 1, tzinfo=timezone.utc)
+        body = "body"
+        htmlBody = "<p><img src='inline.png' alt='inline.png'></p>"
+
+        def close(self):
+            return None
+
+    class _FakeExtractMsg:
+        @staticmethod
+        def Message(_path: str):
+            return _FakeMessage()
+
+    monkeypatch.setattr("offline_sources._import_extract_msg", lambda: _FakeExtractMsg())
+
+    source = MsgFileSource(msg_path)
+    mails = tuple(source.iter_all_mails())
+
+    assert len(mails) == 1
+    assert len(mails[0].attachments) == 1
+    assert mails[0].attachments[0].content_location == "inline.png"
+    assert mails[0].attachments[0].is_inline is True
+
+
 def test_pst_source_rejects_non_pst_input(tmp_path: Path):
     source = PstFileSource(tmp_path / "sample.txt")
     with pytest.raises(ValueError):
@@ -233,7 +266,6 @@ def test_pst_source_iterates_messages_without_eml_suffix(monkeypatch, tmp_path: 
     assert mails[0].body_text.strip() == "body"
 
 
-
 def test_pst_source_iterates_messages_and_saves_attachments(monkeypatch, tmp_path: Path):
     pst_path = tmp_path / "sample.pst"
     pst_path.write_text("pst", encoding="utf-8")
@@ -300,3 +332,61 @@ def test_pst_source_iterates_messages_and_saves_attachments(monkeypatch, tmp_pat
     assert len(saved) == 1
     assert saved[0].filename == "doc.txt"
     assert saved[0].path.read_text(encoding="utf-8") == "hello"
+
+
+def test_pst_source_collects_inline_cid_attachment_parts(monkeypatch, tmp_path: Path):
+    pst_path = tmp_path / "sample.pst"
+    pst_path.write_text("pst", encoding="utf-8")
+
+    export_root = tmp_path / "pst-export-inline"
+    inbox_dir = export_root / "Inbox"
+    inbox_dir.mkdir(parents=True)
+
+    eml_path = inbox_dir / "message.eml"
+    eml_path.write_text(
+        "\n".join(
+            [
+                "From: Sender <sender@example.com>",
+                "To: to@example.com",
+                "Subject: Subject",
+                "Date: Wed, 01 Apr 2026 00:00:00 +0000",
+                "Message-ID: <pst-inline@example.com>",
+                'Content-Type: multipart/related; boundary="BOUNDARY"',
+                "",
+                "--BOUNDARY",
+                'Content-Type: text/html; charset="utf-8"',
+                "",
+                "<p>Before</p><img src=\"cid:image001\" alt=\"image\"><p>After</p>",
+                "--BOUNDARY",
+                "Content-Type: image/png",
+                "Content-ID: <image001>",
+                "Content-Disposition: inline",
+                'Content-Transfer-Encoding: base64',
+                'Content-Location: inline.png',
+                "",
+                "aGVsbG8=",
+                "--BOUNDARY--",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr("offline_sources.shutil.which", lambda _name: "/usr/bin/readpst")
+    monkeypatch.setattr("offline_sources.tempfile.mkdtemp", lambda prefix: str(export_root))
+    monkeypatch.setattr("offline_sources.subprocess.run", lambda *args, **kwargs: None)
+
+    source = PstFileSource(pst_path)
+    mails = tuple(source.iter_all_mails(folders=("Inbox",)))
+
+    assert len(mails) == 1
+    assert len(mails[0].attachments) == 1
+    assert mails[0].attachments[0].content_id == "<image001>"
+    assert mails[0].attachments[0].content_location == "inline.png"
+    assert mails[0].attachments[0].is_inline is True
+
+    saved = source.save_attachments(mails[0].message_id, tmp_path / "attachments")
+    assert len(saved) == 1
+    assert saved[0].content_id == "<image001>"
+    assert saved[0].content_location == "inline.png"
+    assert saved[0].is_inline is True

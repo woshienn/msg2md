@@ -33,6 +33,113 @@ def _mail(
     )
 
 
+def test_render_group_markdown_uses_first_duplicate_inline_key_deterministically():
+    group = GroupedMail(
+        group_key="topic__part1",
+        subject="Topic",
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                attachments=(
+                    AttachmentMeta(filename="first.png", size_bytes=10, content_id="cid:shared", is_inline=True),
+                ),
+                body_text="plain body",
+                body_html="<p>Before</p><p><img src='cid:shared' alt='shared'></p><p>After</p>",
+            ),
+        ),
+    )
+
+    content = render_group_markdown(
+        group,
+        attachment_links_by_message_id={
+            "1": (
+                AttachmentLink(path="first.png", display_name="first.png", content_id="cid:shared", is_inline=True),
+                AttachmentLink(path="second.png", display_name="second.png", content_id="cid:shared", is_inline=True),
+            )
+        },
+    )
+
+    assert "![shared](first.png)" in content
+    assert "![shared](second.png)" not in content
+    assert "### Attachments" not in content
+
+
+
+def test_render_group_markdown_resolves_inline_image_by_saved_path_name():
+    group = GroupedMail(
+        group_key="topic__part1",
+        subject="Topic",
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                attachments=(
+                    AttachmentMeta(filename="image.png", size_bytes=10, is_inline=True),
+                ),
+                body_text="plain body",
+                body_html="<p>Before</p><p><img src='image_2.png' alt='image'></p><p>After</p>",
+            ),
+        ),
+    )
+
+    content = render_group_markdown(
+        group,
+        attachment_links_by_message_id={
+            "1": (
+                AttachmentLink(path="image_2_1234.png", display_name="image.png", is_inline=True),
+            )
+        },
+    )
+
+    assert "![image](image_2_1234.png)" in content
+    assert "[inline image: image]" not in content
+
+
+
+def test_render_group_markdown_keeps_plain_body_when_inline_guess_is_ambiguous():
+    group = GroupedMail(
+        group_key="topic__part1",
+        subject="Topic",
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                attachments=(
+                    AttachmentMeta(filename="first.png", size_bytes=10, is_inline=True),
+                    AttachmentMeta(filename="second.png", size_bytes=20, is_inline=True),
+                ),
+                body_text="plain body",
+                body_html="<p><img src='shared.png' alt='image'></p>",
+            ),
+        ),
+    )
+
+    content = render_group_markdown(
+        group,
+        attachment_links_by_message_id={
+            "1": (
+                AttachmentLink(path="shared_1.png", display_name="first.png", is_inline=True),
+                AttachmentLink(path="shared_2.png", display_name="second.png", is_inline=True),
+            )
+        },
+    )
+
+    assert "### Body\nplain body" in content
+    assert "[first.png](shared_1.png) (10 bytes)" in content
+    assert "[second.png](shared_2.png) (20 bytes)" in content
+
+
+
 def test_render_group_markdown_contains_header_and_count():
     group = GroupedMail(
         group_key="design review__part1",
@@ -492,15 +599,14 @@ def test_render_group_markdown_resolves_inline_image_by_alt_filename():
         },
     )
 
-    assert "plain body" in content
-    assert "![image](image_1234.png)" not in content
-    assert "[image.png](image_1234.png) (123 bytes)" in content
+    assert "plain body" not in content
+    assert content.index("Before") < content.index("![image](image_1234.png)") < content.index("After")
     assert "[inline image: image]" not in content
     assert "### Attachments" in content
 
 
 
-def test_render_group_markdown_keeps_plain_body_when_html_has_only_resolved_image():
+def test_render_group_markdown_prefers_html_when_inline_image_resolves_by_alt_filename():
     group = GroupedMail(
         group_key="topic__part1",
         subject="Topic",
@@ -513,14 +619,13 @@ def test_render_group_markdown_keeps_plain_body_when_html_has_only_resolved_imag
                 1_700_000_000,
                 attachments=(
                     AttachmentMeta(
-                        filename="diagram.png",
+                        filename="image.png",
                         size_bytes=123,
-                        content_id="image001.png@abc",
                         is_inline=True,
                     ),
                 ),
-                body_text="Please review the screenshot",
-                body_html="<p><img src='cid:image001.png@abc' alt='diagram.png'></p>",
+                body_text="plain body",
+                body_html="<p>Before</p><p><img src='cid:unmatched' alt='image'></p><p>After</p>",
             ),
         ),
     )
@@ -530,17 +635,62 @@ def test_render_group_markdown_keeps_plain_body_when_html_has_only_resolved_imag
         attachment_links_by_message_id={
             "1": (
                 AttachmentLink(
-                    path="diagram_1234.png",
-                    display_name="diagram.png",
-                    content_id="image001.png@abc",
+                    path="image_1234.png",
+                    display_name="image.png",
                     is_inline=True,
                 ),
             )
         },
     )
 
-    assert "Please review the screenshot" in content
-    assert "![diagram.png](diagram_1234.png)" not in content
+    assert "plain body" not in content
+    assert content.index("Before") < content.index("![image](image_1234.png)") < content.index("After")
+    assert "### Attachments" in content
+
+
+
+
+
+def test_render_group_markdown_resolves_inline_image_by_alt_for_numbered_filename():
+    group = GroupedMail(
+        group_key="topic__part1",
+        subject="Topic",
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                attachments=(
+                    AttachmentMeta(
+                        filename="image_2.png",
+                        size_bytes=123,
+                        is_inline=True,
+                    ),
+                ),
+                body_text="plain body",
+                body_html="<p>Before</p><p><img src='cid:unmatched' alt='image'></p><p>After</p>",
+            ),
+        ),
+    )
+
+    content = render_group_markdown(
+        group,
+        attachment_links_by_message_id={
+            "1": (
+                AttachmentLink(
+                    path="image_2_1234.png",
+                    display_name="image_2.png",
+                    is_inline=True,
+                ),
+            )
+        },
+    )
+
+    assert "plain body" not in content
+    assert content.index("Before") < content.index("![image](image_2_1234.png)") < content.index("After")
+    assert "[inline image: image]" not in content
 
 
 

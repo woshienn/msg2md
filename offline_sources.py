@@ -191,7 +191,7 @@ class MsgFileSource:
                     size_bytes = len(data) if isinstance(data, (bytes, bytearray)) else 0
                     content_id = getattr(attachment, "cid", None)
                     content_location = getattr(attachment, "contentLocation", None)
-                    is_inline = bool(content_id)
+                    is_inline = bool(content_id or content_location)
                     refs.append(
                         _MsgAttachmentRef(
                             msg_path=msg_path,
@@ -462,7 +462,9 @@ class PstFileSource:
         for part_index, part in enumerate(message.walk()):
             if part.is_multipart():
                 continue
-            if part.get_filename() or str(part.get_content_disposition() or "").lower() == "attachment":
+            disposition = str(part.get_content_disposition() or "").lower()
+            has_inline_reference = bool(part.get("Content-ID") or part.get("Content-Location"))
+            if part.get_filename() or disposition in {"attachment", "inline"} or has_inline_reference:
                 yield part_index, part
 
     def _eml_body(self, message: Any, *, prefer_html: bool) -> str:

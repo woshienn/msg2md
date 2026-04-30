@@ -153,14 +153,15 @@ def test_html_to_markdown_escapes_outer_anchor_href_for_linked_images():
 
 
 
-def test_html_to_markdown_keeps_placeholder_for_unresolved_cid_image():
 
-    html = "<p>Hello</p><img src='cid:missing-image' alt='missing.png'><p>World</p>"
 
-    md = html_to_markdown(html, image_links_by_source={})
+def test_html_to_markdown_resolves_alt_for_numbered_inline_filenames():
+    html = "<p>Before</p><img src='cid:missing' alt='image'><p>After</p>"
 
-    assert "[inline image: missing.png]" in md
-    assert md.index("Hello") < md.index("[inline image: missing.png]") < md.index("World")
+    md = html_to_markdown(html, image_links_by_source={"missing": "files/image_2_356a192b.png"})
+
+    assert md.index("Before") < md.index("![image](files/image_2_356a192b.png)") < md.index("After")
+    assert "[inline image: image]" not in md
 
 
 

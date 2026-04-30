@@ -106,13 +106,33 @@ def _normalize_inline_key(value: str | None) -> str | None:
 
 def _inline_image_lookup(links: tuple[AttachmentLink, ...]) -> dict[str, str]:
     lookup: dict[str, str] = {}
+    path_name_candidates: dict[str, set[str]] = {}
+    display_name_candidates: dict[str, set[str]] = {}
+
     for link in links:
         if not link.is_inline:
             continue
         for candidate in (link.content_id, link.content_location):
             normalized = _normalize_inline_key(candidate)
-            if normalized:
+            if normalized and normalized not in lookup:
                 lookup[normalized] = link.path
+
+        normalized_name = link.display_name.strip().lower()
+        if normalized_name:
+            display_name_candidates.setdefault(normalized_name, set()).add(link.path)
+
+        normalized_path_name = Path(link.path).name.strip().lower()
+        if normalized_path_name:
+            path_name_candidates.setdefault(normalized_path_name, set()).add(link.path)
+
+    for normalized_name, candidate_paths in display_name_candidates.items():
+        if len(candidate_paths) == 1 and normalized_name not in lookup:
+            lookup[normalized_name] = next(iter(candidate_paths))
+
+    for normalized_path_name, candidate_paths in path_name_candidates.items():
+        if len(candidate_paths) == 1 and normalized_path_name not in lookup:
+            lookup[normalized_path_name] = next(iter(candidate_paths))
+
     return lookup
 
 
@@ -542,9 +562,10 @@ def _html_has_resolved_inline_image(mail: MailLike, links: tuple[AttachmentLink,
     if not _contains_rendered_markdown_image(html_body):
         return False
     resolved_inline_keys = set(_inline_image_lookup(links))
-    if not resolved_inline_keys:
-        return False
-    return any(key in resolved_inline_keys for key in _inline_reference_keys_from_html(mail.body_html))
+    html_inline_keys = _inline_reference_keys_from_html(mail.body_html)
+    if resolved_inline_keys and any(key in resolved_inline_keys for key in html_inline_keys):
+        return True
+    return "[inline image:" not in html_body
 
 
 def _should_prefer_html(mail: MailLike, links: tuple[AttachmentLink, ...] = (), html_body: str = "") -> bool:

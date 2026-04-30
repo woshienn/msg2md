@@ -38,7 +38,29 @@ class TestGuiLayout:
             root.destroy()
 
 
-class TestExportWorker:
+    def test_folder_filter_is_disabled_for_msg_and_pst_sources(self):
+        import tkinter as tk
+        from gui.app import Msg2mdApp
+
+        root = tk.Tk()
+        root.withdraw()
+        with patch("gui.app.messagebox.showwarning"):
+            app = Msg2mdApp(root)
+
+        try:
+            assert str(app._text_folders.cget("state")) == "normal"
+            app._var_source.set("msg")
+            app._update_source_controls()
+            assert str(app._text_folders.cget("state")) == "disabled"
+            app._var_source.set("pst")
+            app._update_source_controls()
+            assert str(app._text_folders.cget("state")) == "disabled"
+            app._var_source.set("outlook")
+            app._update_source_controls()
+            assert str(app._text_folders.cget("state")) == "normal"
+        finally:
+            root.destroy()
+
     def test_worker_queues_are_initialized(self):
         progress_q = queue.Queue(maxsize=100)
         complete_q = queue.Queue(maxsize=1)

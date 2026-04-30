@@ -53,7 +53,9 @@ def _normalize_attachment_display_name(value: str) -> str:
     normalized = value.strip().lower()
     if not normalized:
         return ""
-    return normalized.removesuffix(".png").removesuffix(".jpg").removesuffix(".jpeg").removesuffix(".gif").removesuffix(".bmp").removesuffix(".webp")
+    normalized = normalized.removesuffix(".png").removesuffix(".jpg").removesuffix(".jpeg").removesuffix(".gif").removesuffix(".bmp").removesuffix(".webp")
+    normalized = re.sub(r"(?:_\d+)+$", "", normalized)
+    return normalized
 
 
 def _escape_markdown_image_alt(text: str) -> str:
