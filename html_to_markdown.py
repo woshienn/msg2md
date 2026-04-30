@@ -42,6 +42,20 @@ def _normalize_image_source(value: str) -> str:
     return normalized.strip().lower()
 
 
+def _normalize_image_alt(value: str) -> str:
+    normalized = value.strip().lower()
+    if not normalized:
+        return ""
+    return normalized.removesuffix(".png").removesuffix(".jpg").removesuffix(".jpeg").removesuffix(".gif").removesuffix(".bmp").removesuffix(".webp")
+
+
+def _normalize_attachment_display_name(value: str) -> str:
+    normalized = value.strip().lower()
+    if not normalized:
+        return ""
+    return normalized.removesuffix(".png").removesuffix(".jpg").removesuffix(".jpeg").removesuffix(".gif").removesuffix(".bmp").removesuffix(".webp")
+
+
 def _escape_markdown_image_alt(text: str) -> str:
     return text.replace("\\", "\\\\").replace("]", "\\]").replace("[", "\\[")
 
@@ -53,6 +67,7 @@ class _SimpleHtmlToMarkdownParser(HTMLParser):
         self._current_link: str | None = None
         self._current_link_text: list[str] = []
         self._image_links_by_source = image_links_by_source or {}
+        self._image_links_by_alt = self._build_alt_lookup(self._image_links_by_source)
 
         self._in_table = False
         self._table_rows: list[list[str]] = []
@@ -94,12 +109,27 @@ class _SimpleHtmlToMarkdownParser(HTMLParser):
         elif text:
             self._append_text(text)
 
+    def _build_alt_lookup(self, image_links_by_source: dict[str, str]) -> dict[str, str]:
+        lookup: dict[str, str] = {}
+        for key, path in image_links_by_source.items():
+            filename = path.rsplit("/", 1)[-1]
+            stem = filename.rsplit(".", 1)[0]
+            stem = stem.rsplit("_", 1)[0]
+            normalized = _normalize_attachment_display_name(stem)
+            if normalized and normalized not in lookup:
+                lookup[normalized] = path
+        return lookup
+
     def _append_image(self, src: str, alt: str) -> None:
         normalized_alt = _escape_markdown_image_alt(alt.strip() or "image")
         normalized_src = _normalize_image_source(src)
         link = self._image_links_by_source.get(normalized_src)
         if link:
             self._append_text(f"![{normalized_alt}]({_encode_markdown_link_path(link)})")
+            return
+        alt_link = self._image_links_by_alt.get(_normalize_image_alt(alt))
+        if alt_link:
+            self._append_text(f"![{normalized_alt}]({_encode_markdown_link_path(alt_link)})")
             return
         if src.lower().startswith(("http://", "https://")):
             self._append_text(f"![{normalized_alt}]({_encode_markdown_link_path(src)})")

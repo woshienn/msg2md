@@ -455,6 +455,51 @@ def test_render_group_markdown_keeps_inline_attachment_visible_when_plain_body_i
 
 
 
+def test_render_group_markdown_resolves_inline_image_by_alt_filename():
+    group = GroupedMail(
+        group_key="topic__part1",
+        subject="Topic",
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                attachments=(
+                    AttachmentMeta(
+                        filename="image.png",
+                        size_bytes=123,
+                        is_inline=True,
+                    ),
+                ),
+                body_text="plain body",
+                body_html="<p>Before</p><p><img src='cid:unmatched' alt='image'></p><p>After</p>",
+            ),
+        ),
+    )
+
+    content = render_group_markdown(
+        group,
+        attachment_links_by_message_id={
+            "1": (
+                AttachmentLink(
+                    path="image_1234.png",
+                    display_name="image.png",
+                    is_inline=True,
+                ),
+            )
+        },
+    )
+
+    assert "plain body" in content
+    assert "![image](image_1234.png)" not in content
+    assert "[image.png](image_1234.png) (123 bytes)" in content
+    assert "[inline image: image]" not in content
+    assert "### Attachments" in content
+
+
+
 def test_render_group_markdown_keeps_plain_body_when_html_has_only_resolved_image():
     group = GroupedMail(
         group_key="topic__part1",

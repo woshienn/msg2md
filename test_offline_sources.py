@@ -198,6 +198,42 @@ def test_pst_source_cleans_temp_dir_when_readpst_fails(monkeypatch, tmp_path: Pa
     assert not export_root.exists()
 
 
+def test_pst_source_iterates_messages_without_eml_suffix(monkeypatch, tmp_path: Path):
+    pst_path = tmp_path / "sample.pst"
+    pst_path.write_text("pst", encoding="utf-8")
+
+    export_root = tmp_path / "pst-export-no-ext"
+    inbox_dir = export_root / "Inbox"
+    inbox_dir.mkdir(parents=True)
+
+    message_path = inbox_dir / "message"
+    message_path.write_text(
+        "\n".join(
+            [
+                "From: Sender <sender@example.com>",
+                "To: to@example.com",
+                "Subject: Subject",
+                "Date: Wed, 01 Apr 2026 00:00:00 +0000",
+                "",
+                "body",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr("offline_sources.shutil.which", lambda _name: "/usr/bin/readpst")
+    monkeypatch.setattr("offline_sources.tempfile.mkdtemp", lambda prefix: str(export_root))
+    monkeypatch.setattr("offline_sources.subprocess.run", lambda *args, **kwargs: None)
+
+    source = PstFileSource(pst_path)
+    mails = tuple(source.iter_all_mails(folders=("Inbox",)))
+
+    assert len(mails) == 1
+    assert mails[0].subject == "Subject"
+    assert mails[0].body_text.strip() == "body"
+
+
+
 def test_pst_source_iterates_messages_and_saves_attachments(monkeypatch, tmp_path: Path):
     pst_path = tmp_path / "sample.pst"
     pst_path.write_text("pst", encoding="utf-8")

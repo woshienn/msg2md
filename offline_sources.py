@@ -315,7 +315,7 @@ class PstFileSource:
         self._attachments = {}
         selected = tuple(_normalize_folder_path(folder) for folder in folders or () if folder.strip()) or None
 
-        for eml_path in sorted(export_root.rglob("*.eml")):
+        for eml_path in sorted(self._iter_pst_message_files(export_root)):
             folder_path = self._eml_folder_path(export_root, eml_path)
             if not _path_matches(selected, folder_path):
                 continue
@@ -429,6 +429,34 @@ class PstFileSource:
     def _eml_folder_path(self, export_root: Path, eml_path: Path) -> str:
         rel_parent = eml_path.parent.relative_to(export_root)
         return "/".join(part for part in rel_parent.parts if part)
+
+    def _iter_pst_message_files(self, export_root: Path) -> Iterator[Path]:
+        for path in sorted(export_root.rglob("*")):
+            if not path.is_file():
+                continue
+            if path.suffix.lower() in {".eml", ".msg"}:
+                yield path
+                continue
+            if path.suffix:
+                continue
+            if self._looks_like_rfc822_message(path):
+                yield path
+
+    def _looks_like_rfc822_message(self, path: Path) -> bool:
+        try:
+            head = path.read_bytes()[:2048]
+        except OSError:
+            return False
+        return any(
+            marker in head
+            for marker in (
+                b"From:",
+                b"Subject:",
+                b"Date:",
+                b"Message-ID:",
+                b"Content-Type:",
+            )
+        )
 
     def _iter_eml_attachments(self, message: Any) -> Iterator[tuple[int, Any]]:
         for part_index, part in enumerate(message.walk()):

@@ -1079,6 +1079,57 @@ def test_export_all_with_path_only_attachment_source_keeps_visible_attachment(tm
 
 
 
+def test_export_all_links_saved_inline_attachments_in_html_body(tmp_path: Path):
+    output_dir = tmp_path / "out"
+    state_path = tmp_path / "state" / "state.json"
+    index_path = tmp_path / "state" / "attachment-index.json"
+
+    source = _FakeAttachmentMailSource(
+        mails=(
+            _mail(
+                "1",
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                attachments=(
+                    AttachmentMeta(filename="inline.png", size_bytes=10, content_id="cid:inline", is_inline=True),
+                ),
+                body_text="plain body",
+                body_html="<p>Before</p><p><img src='cid:inline' alt='inline.png'></p><p>After</p>",
+            ),
+        ),
+        attachments_by_message_id={},
+        saved_attachments_by_message_id={
+            "1": (
+                SavedAttachment(
+                    filename="inline.png",
+                    path=Path("inline.png"),
+                    content_id="cid:inline",
+                    is_inline=True,
+                ),
+            ),
+        },
+    )
+
+    export_all(
+        output_dir=output_dir,
+        state_path=state_path,
+        index_path=index_path,
+        source=source,
+        timezone_mode="utc",
+        with_attachments=True,
+    )
+
+    md_file = _only_md_file(output_dir / "topic")
+    content = md_file.read_text(encoding="utf-8")
+
+    assert "![inline.png](inline_356a192b.png)" in content
+    assert "[inline image: image]" not in content
+    assert "### Attachments" not in content
+
+
+
 def test_export_all_with_path_only_attachment_source_keeps_linked_attachment(tmp_path: Path):
     output_dir = tmp_path / "out"
     state_path = tmp_path / "state" / "state.json"
