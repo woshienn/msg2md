@@ -3,8 +3,14 @@ from __future__ import annotations
 import codecs
 import hashlib
 import re
+import shutil
+import subprocess
+import tempfile
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from email import policy
+from email.parser import BytesParser
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any, Iterator, Sequence, Tuple
@@ -21,12 +27,13 @@ def _import_extract_msg() -> Any:
     return extract_msg
 
 
-def _import_pypff() -> Any:
-    try:
-        import pypff  # type: ignore
-    except ImportError as exc:  # pragma: no cover
-        raise RuntimeError("PST source requires pypff: pip install pypff") from exc
-    return pypff
+def _find_readpst() -> str:
+    readpst = shutil.which("readpst")
+    if readpst:
+        return readpst
+    raise RuntimeError(
+        "PST source requires readpst from libpst. Install libpst/readpst and try again."
+    )
 
 
 def _split_addresses(raw: str | None) -> Tuple[str, ...]:
@@ -283,9 +290,8 @@ class MsgFileSource:
 
 @dataclass(frozen=True)
 class _PstAttachmentRef:
-    folder_path: str
-    message_index: int
-    attachment_index: int
+    eml_path: Path
+    part_index: int
     filename: str
     size_bytes: int
     content_id: str | None = None
@@ -297,168 +303,152 @@ class PstFileSource:
     def __init__(self, input_path: Path) -> None:
         self._input_path = input_path
         self._attachments: dict[str, tuple[_PstAttachmentRef, ...]] = {}
+        self._export_root: Path | None = None
 
     def iter_all_mails(self, folders: Tuple[str, ...] | None = None) -> Iterator[MailLike]:
         if not self._input_path.is_file() or self._input_path.suffix.lower() != ".pst":
             raise ValueError("PST input must be a .pst file")
-        pypff = _import_pypff()
+
+        self._cleanup_export_root()
+        export_root = self._export_pst_to_eml_tree()
+        self._export_root = export_root
         self._attachments = {}
         selected = tuple(_normalize_folder_path(folder) for folder in folders or () if folder.strip()) or None
 
-        pst = pypff.file()
-        pst.open(str(self._input_path))
-        try:
-            root = pst.get_root_folder()
-            for folder_path, folder in self._iter_pst_folders(root, parent_path=""):
-                if not _path_matches(selected, folder_path):
-                    continue
-                for message_index, message in enumerate(self._iter_folder_messages(folder)):
-                    raw_id = getattr(message, "transport_headers_message_id", None)
-                    fallback_seed = f"{folder_path}:{message_index}:{getattr(message, 'subject', '')}"
-                    message_id = _stable_message_id(raw_id, fallback_seed=fallback_seed)
-                    refs: list[_PstAttachmentRef] = []
-                    attachment_metas: list[AttachmentMeta] = []
-                    attachments = tuple(self._iter_message_attachments(message))
-                    for attachment_index, attachment in enumerate(attachments):
-                        filename = _safe_name(
-                            str(
-                                getattr(attachment, "get_filename", lambda: None)()
-                                or getattr(attachment, "identifier", None)
-                                or "attachment.bin"
-                            )
-                        )
-                        data = self._attachment_data(attachment)
-                        size_bytes = len(data)
-                        refs.append(
-                            _PstAttachmentRef(
-                                folder_path=folder_path,
-                                message_index=message_index,
-                                attachment_index=attachment_index,
-                                filename=filename,
-                                size_bytes=size_bytes,
-                            )
-                        )
-                        attachment_metas.append(
-                            AttachmentMeta(
-                                filename=filename,
-                                size_bytes=size_bytes,
-                            )
-                        )
-                    self._attachments[message_id] = tuple(refs)
-                    yield MailLike(
-                        message_id=message_id,
-                        subject=str(getattr(message, "subject", "") or ""),
-                        sender=str(getattr(message, "sender_name", "") or getattr(message, "sender_email_address", "") or ""),
-                        recipients=self._pst_recipients(message),
-                        sent_ts=_parse_ts(getattr(message, "delivery_time", None)),
-                        cc_recipients=self._pst_cc_recipients(message),
-                        attachments=tuple(attachment_metas),
-                        body_text=str(getattr(message, "plain_text_body", "") or ""),
-                        body_html=str(getattr(message, "html_body", "") or ""),
+        for eml_path in sorted(export_root.rglob("*.eml")):
+            folder_path = self._eml_folder_path(export_root, eml_path)
+            if not _path_matches(selected, folder_path):
+                continue
+            message = BytesParser(policy=policy.default).parsebytes(eml_path.read_bytes())
+            raw_id = message.get("Message-ID")
+            fallback_seed = str(eml_path.relative_to(export_root))
+            message_id = _stable_message_id(raw_id, fallback_seed=fallback_seed)
+            refs: list[_PstAttachmentRef] = []
+            attachment_metas: list[AttachmentMeta] = []
+            for part_index, part in self._iter_eml_attachments(message):
+                filename = _safe_name(part.get_filename() or "attachment.bin")
+                data = part.get_payload(decode=True) or b""
+                size_bytes = len(data)
+                content_id = str(part.get("Content-ID") or "").strip() or None
+                content_location = str(part.get("Content-Location") or "").strip() or None
+                is_inline = str(part.get_content_disposition() or "").lower() == "inline" or bool(content_id)
+                refs.append(
+                    _PstAttachmentRef(
+                        eml_path=eml_path,
+                        part_index=part_index,
+                        filename=filename,
+                        size_bytes=size_bytes,
+                        content_id=content_id,
+                        content_location=content_location,
+                        is_inline=is_inline,
                     )
-        finally:
-            pst.close()
+                )
+                attachment_metas.append(
+                    AttachmentMeta(
+                        filename=filename,
+                        size_bytes=size_bytes,
+                        content_id=content_id,
+                        content_location=content_location,
+                        is_inline=is_inline,
+                    )
+                )
+
+            self._attachments[message_id] = tuple(refs)
+            yield MailLike(
+                message_id=message_id,
+                subject=str(message.get("Subject") or ""),
+                sender=str(message.get("From") or ""),
+                recipients=_split_addresses(message.get("To")),
+                sent_ts=_parse_ts(message.get("Date")),
+                cc_recipients=_split_addresses(message.get("Cc")),
+                attachments=tuple(attachment_metas),
+                body_text=self._eml_body(message, prefer_html=False),
+                body_html=self._eml_body(message, prefer_html=True),
+            )
 
     def save_attachments(self, message_id: str, output_dir: Path) -> tuple[SavedAttachment, ...]:
         refs = self._attachments.get(message_id, ())
         if not refs:
             return ()
 
-        pypff = _import_pypff()
-        pst = pypff.file()
-        pst.open(str(self._input_path))
+        output_dir.mkdir(parents=True, exist_ok=True)
+        saved: list[SavedAttachment] = []
+        used_names: set[str] = set()
+        first_eml = refs[0].eml_path
+        message = BytesParser(policy=policy.default).parsebytes(first_eml.read_bytes())
+        parts = dict(self._iter_eml_attachments(message))
+        for ref in refs:
+            part = parts.get(ref.part_index)
+            if part is None:
+                continue
+            name = ref.filename
+            if name in used_names:
+                stem = Path(name).stem
+                suffix = Path(name).suffix
+                counter = 2
+                while f"{stem}_{counter}{suffix}" in used_names:
+                    counter += 1
+                name = f"{stem}_{counter}{suffix}"
+            used_names.add(name)
+            target = output_dir / name
+            target.write_bytes(part.get_payload(decode=True) or b"")
+            saved.append(
+                SavedAttachment(
+                    filename=name,
+                    path=target,
+                    content_id=ref.content_id,
+                    content_location=ref.content_location,
+                    is_inline=ref.is_inline,
+                )
+            )
+        return tuple(saved)
+
+    def _export_pst_to_eml_tree(self) -> Path:
+        readpst = _find_readpst()
+        export_root = Path(tempfile.mkdtemp(prefix="msg2md-pst-"))
         try:
-            output_dir.mkdir(parents=True, exist_ok=True)
-            saved: list[SavedAttachment] = []
-            used_names: set[str] = set()
-            root = pst.get_root_folder()
-            folder_map = dict(self._iter_pst_folders(root, parent_path=""))
-            for ref in refs:
-                folder = folder_map.get(ref.folder_path)
-                if folder is None:
-                    continue
-                messages = tuple(self._iter_folder_messages(folder))
-                if ref.message_index >= len(messages):
-                    continue
-                message = messages[ref.message_index]
-                attachments = tuple(self._iter_message_attachments(message))
-                if ref.attachment_index >= len(attachments):
-                    continue
-                attachment = attachments[ref.attachment_index]
-                name = ref.filename
-                if name in used_names:
-                    stem = Path(name).stem
-                    suffix = Path(name).suffix
-                    counter = 2
-                    while f"{stem}_{counter}{suffix}" in used_names:
-                        counter += 1
-                    name = f"{stem}_{counter}{suffix}"
-                used_names.add(name)
-                target = output_dir / name
-                target.write_bytes(self._attachment_data(attachment))
-                saved.append(SavedAttachment(filename=name, path=target))
-            return tuple(saved)
-        finally:
-            pst.close()
+            subprocess.run(
+                [readpst, "-D", "-M", "-o", str(export_root), str(self._input_path)],
+                check=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+        except Exception:
+            shutil.rmtree(export_root, ignore_errors=True)
+            raise
+        return export_root
 
-    def _iter_pst_folders(self, folder: Any, *, parent_path: str) -> Iterator[tuple[str, Any]]:
-        name = _folder_name(folder)
-        current_path = "/".join(part for part in (parent_path, name) if part)
-        if current_path:
-            yield current_path, folder
-        for child in self._iter_child_folders(folder):
-            yield from self._iter_pst_folders(child, parent_path=current_path)
-
-    def _iter_child_folders(self, folder: Any) -> Iterator[Any]:
-        count = int(getattr(folder, "number_of_sub_folders", 0) or 0)
-        if count > 0 and hasattr(folder, "get_sub_folder"):
-            for index in range(count):
-                yield folder.get_sub_folder(index)
+    def _cleanup_export_root(self) -> None:
+        export_root = self._export_root
+        self._export_root = None
+        if export_root is None:
             return
-        sub_folders = getattr(folder, "sub_folders", None)
-        if sub_folders is not None:
-            for child in sub_folders:
-                yield child
+        with suppress(FileNotFoundError):
+            shutil.rmtree(export_root)
 
-    def _iter_folder_messages(self, folder: Any) -> Iterator[Any]:
-        count = int(getattr(folder, "number_of_sub_messages", 0) or 0)
-        if count > 0 and hasattr(folder, "get_sub_message"):
-            for index in range(count):
-                yield folder.get_sub_message(index)
-            return
-        messages = getattr(folder, "sub_messages", None)
-        if messages is not None:
-            for message in messages:
-                yield message
+    def _eml_folder_path(self, export_root: Path, eml_path: Path) -> str:
+        rel_parent = eml_path.parent.relative_to(export_root)
+        return "/".join(part for part in rel_parent.parts if part)
 
-    def _iter_message_attachments(self, message: Any) -> Iterator[Any]:
-        count = int(getattr(message, "number_of_attachments", 0) or 0)
-        if count > 0 and hasattr(message, "get_attachment"):
-            for index in range(count):
-                yield message.get_attachment(index)
-            return
-        attachments = getattr(message, "attachments", None)
-        if attachments is not None:
-            for attachment in attachments:
-                yield attachment
+    def _iter_eml_attachments(self, message: Any) -> Iterator[tuple[int, Any]]:
+        for part_index, part in enumerate(message.walk()):
+            if part.is_multipart():
+                continue
+            if part.get_filename() or str(part.get_content_disposition() or "").lower() == "attachment":
+                yield part_index, part
 
-    def _attachment_data(self, attachment: Any) -> bytes:
-        for attr in ("read_buffer", "data"):
-            value = getattr(attachment, attr, None)
-            if callable(value):
-                return _coerce_bytes(value())
-            if value is not None:
-                return _coerce_bytes(value)
-        return b""
-
-    def _pst_recipients(self, message: Any) -> Tuple[str, ...]:
-        display = getattr(message, "display_to", None)
-        if display:
-            return _split_addresses(str(display))
-        return ()
-
-    def _pst_cc_recipients(self, message: Any) -> Tuple[str, ...]:
-        display = getattr(message, "display_cc", None)
-        if display:
-            return _split_addresses(str(display))
-        return ()
+    def _eml_body(self, message: Any, *, prefer_html: bool) -> str:
+        preferred = "html" if prefer_html else "plain"
+        alternative = "plain" if prefer_html else "html"
+        for content_subtype in (preferred, alternative):
+            part = message.get_body(preferencelist=(content_subtype,))
+            if part is None:
+                continue
+            payload = part.get_content()
+            if isinstance(payload, str):
+                return payload
+        if message.get_content_maintype() == "text":
+            payload = message.get_content()
+            if isinstance(payload, str):
+                return payload
+        return ""

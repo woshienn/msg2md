@@ -26,7 +26,7 @@ Implemented:
 - Windows + Outlook (for real export/fetch)
 - `pywin32` (for real Outlook COM integration)
 - `extract-msg` (for offline `.msg` export)
-- `pypff` (optional, for offline `.pst` export)
+- `readpst` from `libpst` (optional, for offline `.pst` export)
 
 ## Install (Windows)
 
@@ -34,11 +34,14 @@ Implemented:
 pip install pywin32 extract-msg
 ```
 
-Optional PST support:
+Optional PST support requires the `readpst` command from `libpst`:
 
-```bash
-pip install pypff
-```
+- Ubuntu/Debian: `sudo apt-get install readpst`
+- macOS (Homebrew): `brew install libpst`
+- Windows:
+  1. install a Windows build that includes `readpst.exe` from https://sourceforge.net/projects/ezwinports/
+  2. add the folder containing `readpst.exe` to your system `PATH`
+  3. open a new terminal and verify with `readpst -h`
 
 ## Run tests
 
@@ -101,6 +104,8 @@ python3 main.py export \
 Date filter behavior:
 - Default source is Outlook COM (`--source outlook`).
 - For offline sources, use `--source msg --input <file-or-directory>` or `--source pst --input <pst-file>`.
+- PST export shells out to `readpst`, extracts the PST into a temporary `.eml` tree, then reads those `.eml` files.
+- Large PST files therefore need enough temporary disk space during export.
 - Default timezone is local machine timezone (`--timezone local`).
 - `--since` starts at `00:00:00` on the given day in selected timezone.
 - `--until` ends at `23:59:59` on the given day in selected timezone (full-day inclusive).
@@ -252,6 +257,7 @@ GUI source behavior:
 - `msg`: input path is required and can be either a single `.msg` file or a directory scanned recursively for `.msg` files.
 - `pst`: input path is required and must be a single `.pst` file.
 - When using `msg` or `pst`, folder selection is disabled because filtering is handled by the offline source itself.
+- PST mode requires `readpst` to be installed and available on `PATH`.
 
 The GUI runs export in a background thread so the interface stays responsive. Stop gracefully halts after the current batch completes.
 
@@ -320,5 +326,5 @@ python3 main.py fetch-attachments \
 Notes for offline sources:
 - `--source msg` accepts either a single `.msg` file or a directory that will be scanned recursively for `.msg` files.
 - `--source pst` requires a `.pst` file.
-- If `extract-msg` or `pypff` is not installed, the command fails with a clear dependency error.
+- If `extract-msg` is missing for `--source msg`, or `readpst` is missing for `--source pst`, the command fails with a clear dependency error.
 - Outlook COM remains the default path when `--source` is omitted.

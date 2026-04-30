@@ -167,28 +167,100 @@ def test_pst_source_rejects_non_pst_input(tmp_path: Path):
         tuple(source.iter_all_mails())
 
 
+def test_pst_source_raises_when_readpst_missing(monkeypatch, tmp_path: Path):
+    pst_path = tmp_path / "sample.pst"
+    pst_path.write_text("pst", encoding="utf-8")
+
+    monkeypatch.setattr("offline_sources.shutil.which", lambda _name: None)
+
+    source = PstFileSource(pst_path)
+    with pytest.raises(RuntimeError, match="readpst"):
+        tuple(source.iter_all_mails())
+
+
+def test_pst_source_cleans_temp_dir_when_readpst_fails(monkeypatch, tmp_path: Path):
+    pst_path = tmp_path / "sample.pst"
+    pst_path.write_text("pst", encoding="utf-8")
+
+    export_root = tmp_path / "pst-export"
+
+    monkeypatch.setattr("offline_sources.shutil.which", lambda _name: "/usr/bin/readpst")
+    monkeypatch.setattr("offline_sources.tempfile.mkdtemp", lambda prefix: str(export_root))
+
+    def fake_run(command, check, stdout, stderr):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr("offline_sources.subprocess.run", fake_run)
+
+    source = PstFileSource(pst_path)
+    with pytest.raises(RuntimeError, match="boom"):
+        tuple(source.iter_all_mails())
+    assert not export_root.exists()
+
+
 def test_pst_source_iterates_messages_and_saves_attachments(monkeypatch, tmp_path: Path):
     pst_path = tmp_path / "sample.pst"
     pst_path.write_text("pst", encoding="utf-8")
 
-    attachment = _FakePstAttachment("doc.txt", b"hello")
-    message = _FakePstMessage("Subject", datetime(2026, 4, 1, tzinfo=timezone.utc), attachments=(attachment,))
-    inbox = _FakePstFolder("Inbox", messages=(message,))
-    root = _FakePstFolder("Root", folders=(inbox,))
-    _FakePstFile.root = root
+    export_root = tmp_path / "pst-export"
+    inbox_dir = export_root / "Inbox"
+    inbox_dir.mkdir(parents=True)
 
-    monkeypatch.setattr("offline_sources._import_pypff", lambda: _FakePypffModule())
+    eml_path = inbox_dir / "message.eml"
+    eml_path.write_text(
+        "\n".join(
+            [
+                "From: Sender <sender@example.com>",
+                "To: to@example.com",
+                "Cc: cc@example.com",
+                "Subject: Subject",
+                "Date: Wed, 01 Apr 2026 00:00:00 +0000",
+                "Message-ID: <pst-1@example.com>",
+                'Content-Type: multipart/mixed; boundary="BOUNDARY"',
+                "",
+                "--BOUNDARY",
+                'Content-Type: text/plain; charset="utf-8"',
+                "",
+                "body",
+                "--BOUNDARY",
+                'Content-Type: text/html; charset="utf-8"',
+                "",
+                "<p>body</p>",
+                "--BOUNDARY",
+                "Content-Type: text/plain",
+                'Content-Disposition: attachment; filename="doc.txt"',
+                "",
+                "hello",
+                "--BOUNDARY--",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr("offline_sources.shutil.which", lambda _name: "/usr/bin/readpst")
+
+    def fake_run(command, check, stdout, stderr):
+        assert command[:2] == ["/usr/bin/readpst", "-D"]
+        assert command[-1] == str(pst_path)
+        return None
+
+    monkeypatch.setattr("offline_sources.subprocess.run", fake_run)
+    monkeypatch.setattr("offline_sources.tempfile.mkdtemp", lambda prefix: str(export_root))
 
     source = PstFileSource(pst_path)
     mails = tuple(source.iter_all_mails(folders=("Inbox",)))
 
     assert len(mails) == 1
     assert mails[0].subject == "Subject"
-    assert mails[0].sender == "Sender"
+    assert mails[0].sender == "Sender <sender@example.com>"
     assert mails[0].recipients == ("to@example.com",)
     assert mails[0].cc_recipients == ("cc@example.com",)
+    assert mails[0].body_text.strip() == "body"
+    assert mails[0].body_html.strip() == "<p>body</p>"
     assert len(mails[0].attachments) == 1
 
     saved = source.save_attachments(mails[0].message_id, tmp_path / "attachments")
     assert len(saved) == 1
-    assert saved[0].path.read_bytes() == b"hello"
+    assert saved[0].filename == "doc.txt"
+    assert saved[0].path.read_text(encoding="utf-8") == "hello"
