@@ -104,6 +104,19 @@ class _FakeItemsWithBrokenItem:
         return self._items[index - 1]
 
 
+class _FakeSortableItems(_FakeItems):
+    def __init__(self, items, *, sort_raises: bool = False):
+        super().__init__(items)
+        self.sort_calls = []
+        self._sort_raises = sort_raises
+
+    def Sort(self, field: str, descending: bool):
+        self.sort_calls.append((field, descending))
+        if self._sort_raises:
+            raise _FakeComError("sort failed")
+        self._items = sorted(self._items, key=lambda item: item.SentOn, reverse=bool(descending))
+
+
 class _FakeFolders:
     def __init__(self, folders):
         self._folders = folders
@@ -407,6 +420,98 @@ def test_local_outlook_client_accepts_root_prefixed_selector():
 
     assert len(mails) == 1
     assert mails[0].message_id == "archive-1"
+
+
+
+def test_local_outlook_client_accepts_root_prefixed_selector():
+    archive_mail = _FakeMailItem(
+        entry_id="archive-1",
+        subject="Archive Topic",
+        sender="a@example.com",
+        to="b@example.com",
+        ts=1_700_000_100,
+    )
+    archive_2026 = _FakeFolder(name="2026", items=(archive_mail,), folders=())
+    archive = _FakeFolder(name="Archive", items=(), folders=(archive_2026,))
+    root = _FakeFolder(name="Mailbox", items=(), folders=(archive,))
+
+    ns = _FakeNamespace((root,))
+    app = _FakeApp(ns)
+    client = LocalOutlookClient(platform_name="Windows", outlook_app=app)
+
+    mails = tuple(client.iter_all_mails(folders=("Mailbox/Archive/2026",)))
+
+    assert len(mails) == 1
+    assert mails[0].message_id == "archive-1"
+
+
+
+def test_local_outlook_client_yields_newest_first_across_items_in_folder():
+    older = _FakeMailItem(
+        entry_id="old",
+        subject="Old",
+        sender="a@example.com",
+        to="b@example.com",
+        ts=1_700_000_000,
+    )
+    newer = _FakeMailItem(
+        entry_id="new",
+        subject="New",
+        sender="a@example.com",
+        to="b@example.com",
+        ts=1_700_000_100,
+    )
+    newest = _FakeMailItem(
+        entry_id="newest",
+        subject="Newest",
+        sender="a@example.com",
+        to="b@example.com",
+        ts=1_700_000_200,
+    )
+    items = _FakeSortableItems((older, newer, newest))
+    nested = _FakeFolder(name="Nested", items=items, folders=())
+    root = _FakeFolder(name="Mailbox", items=(), folders=(nested,))
+    ns = _FakeNamespace((root,))
+    app = _FakeApp(ns)
+
+    client = LocalOutlookClient(platform_name="Windows", outlook_app=app)
+    mails = tuple(client.iter_all_mails(newest_first=True))
+
+    assert [mail.message_id for mail in mails] == ["newest", "new", "old"]
+    assert items.sort_calls == [("[SentOn]", True)]
+
+
+
+def test_local_outlook_client_falls_back_when_sort_raises(monkeypatch):
+    older = _FakeMailItem(
+        entry_id="old",
+        subject="Old",
+        sender="a@example.com",
+        to="b@example.com",
+        ts=1_700_000_000,
+    )
+    newer = _FakeMailItem(
+        entry_id="new",
+        subject="New",
+        sender="a@example.com",
+        to="b@example.com",
+        ts=1_700_000_100,
+    )
+    items = _FakeSortableItems((older, newer), sort_raises=True)
+    nested = _FakeFolder(name="Nested", items=items, folders=())
+    root = _FakeFolder(name="Mailbox", items=(), folders=(nested,))
+    ns = _FakeNamespace((root,))
+    app = _FakeApp(ns)
+
+    import outlook_client as module
+
+    monkeypatch.setattr(module, "_is_com_error", lambda exc: isinstance(exc, _FakeComError))
+
+    client = LocalOutlookClient(platform_name="Windows", outlook_app=app)
+    mails = tuple(client.iter_all_mails(newest_first=True))
+
+    assert [mail.message_id for mail in mails] == ["old", "new"]
+    assert items.sort_calls == [("[SentOn]", True)]
 
 
 

@@ -83,6 +83,124 @@ def test_main_export_command(monkeypatch, capsys, tmp_path: Path):
     assert called["export_mode"] == "overwrite"
 
 
+def test_main_export_command(monkeypatch, capsys, tmp_path: Path):
+    called = {}
+
+    def _fake_export_all(
+        output_dir,
+        state_path,
+        index_path,
+        source,
+        since_ts=None,
+        until_ts=None,
+        folders=None,
+        timezone_mode="local",
+        with_attachments=False,
+        export_mode="incremental",
+    ):
+        called["output_dir"] = output_dir
+        called["state_path"] = state_path
+        called["index_path"] = index_path
+        called["source"] = source
+        called["since_ts"] = since_ts
+        called["until_ts"] = until_ts
+        called["folders"] = folders
+        called["timezone_mode"] = timezone_mode
+        called["with_attachments"] = with_attachments
+        called["export_mode"] = export_mode
+        return ExportStats(total=3, exported=2, skipped=1, files_written=1, attachments_downloaded=4)
+
+    monkeypatch.setattr("main.export_all", _fake_export_all)
+
+    code = main(
+        [
+            "export",
+            "--output",
+            str(tmp_path / "out"),
+            "--state",
+            str(tmp_path / "state.json"),
+            "--index",
+            str(tmp_path / "attachment-index.json"),
+            "--since",
+            "2026-01-01",
+            "--until",
+            "2026-01-31",
+            "--folders",
+            "Inbox",
+            "Archive/2026",
+            "--timezone",
+            "utc",
+            "--with-attachments",
+            "--export-mode",
+            "overwrite",
+        ]
+    )
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "total=3 exported=2 skipped=1 files=1 attachments=4" in out
+    assert called["output_dir"] == tmp_path / "out"
+    assert called["state_path"] == tmp_path / "state.json"
+    assert called["index_path"] == tmp_path / "attachment-index.json"
+    assert called["since_ts"] == _ts("2026-01-01")
+    assert called["until_ts"] == _ts("2026-01-31", end_of_day=True)
+    assert called["folders"] == ("Inbox", "Archive/2026")
+    assert called["timezone_mode"] == "utc"
+    assert called["with_attachments"] is True
+    assert called["export_mode"] == "overwrite"
+
+
+
+def test_main_export_streaming_command(monkeypatch, capsys, tmp_path: Path):
+    called = {}
+
+    class _FakeExporter:
+        def __init__(self, batch_size):
+            called["batch_size"] = batch_size
+
+        def export_streaming(self, **kwargs):
+            called.update(kwargs)
+            return type(
+                "_Stats",
+                (),
+                {
+                    "total_mails": 3,
+                    "total_exported": 2,
+                    "total_skipped": 1,
+                    "total_files_written": 1,
+                    "total_attachments_downloaded": 4,
+                },
+            )()
+
+    monkeypatch.setattr("optimized_export.StreamingExporter", _FakeExporter)
+
+    code = main(
+        [
+            "export",
+            "--output",
+            str(tmp_path / "out"),
+            "--state",
+            str(tmp_path / "state.json"),
+            "--index",
+            str(tmp_path / "attachment-index.json"),
+            "--streaming",
+            "--batch-size",
+            "50",
+        ]
+    )
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "total=3 exported=2 skipped=1 files=1 attachments=4" in out
+    assert called["batch_size"] == 50
+    assert called["output_dir"] == tmp_path / "out"
+    assert called["state_path"] == tmp_path / "state.json"
+    assert called["index_path"] == tmp_path / "attachment-index.json"
+    assert called["folders"] is None
+    assert called["export_mode"] == "incremental"
+
+
+
 def test_main_export_defaults_to_local_timezone(monkeypatch, tmp_path: Path):
     called = {}
 

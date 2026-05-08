@@ -7,6 +7,7 @@ import pytest
 
 from main import FakeMailSource, _attachment_export_name
 from optimized_export import StreamingExporter
+from outlook_client import LocalOutlookClient
 from subject_grouper import MailLike
 
 
@@ -40,6 +41,21 @@ class _AttachmentCapableSource(FakeMailSource):
             path.write_bytes(b"pdf")
             saved.append(path)
         return tuple(saved)
+
+
+class _RecordingLocalOutlookClient(LocalOutlookClient):
+    def __init__(self, mails):
+        super().__init__(platform_name="Windows", outlook_app=None)
+        self._mails = tuple(mails)
+        self.calls = []
+
+    def iter_all_mails(self, folders=None, newest_first=False):
+        self.calls.append({"folders": folders, "newest_first": newest_first})
+        return iter(self._mails)
+
+    def save_attachments(self, message_id, output_dir):
+        del message_id, output_dir
+        return ()
 
 
 class TestStreamingExporter:
@@ -78,6 +94,41 @@ class TestStreamingExporter:
 
         assert stats.total_mails == 5
         assert stats.total_exported == 5
+
+    def test_uses_newest_first_when_source_supports_it(self, tmp_path, make_mail):
+        mails = tuple(make_mail(i, subject=f"Subject {i}") for i in range(3))
+        output_dir = tmp_path / "out"
+        state_path = tmp_path / "state.json"
+        index_path = tmp_path / "index.json"
+        source = _RecordingLocalOutlookClient(mails)
+
+        exporter = StreamingExporter(batch_size=2)
+        stats = exporter.export_streaming(
+            output_dir=output_dir,
+            state_path=state_path,
+            index_path=index_path,
+            source=source,
+        )
+
+        assert stats.total_exported == 3
+        assert source.calls == [{"folders": None, "newest_first": True}]
+
+    def test_supports_batch_size_50(self, tmp_path, make_mail):
+        mails = tuple(make_mail(i, subject=f"Subject {i}") for i in range(120))
+        output_dir = tmp_path / "out"
+        state_path = tmp_path / "state.json"
+        index_path = tmp_path / "index.json"
+
+        exporter = StreamingExporter(batch_size=50)
+        stats = exporter.export_streaming(
+            output_dir=output_dir,
+            state_path=state_path,
+            index_path=index_path,
+            source=FakeMailSource(mails),
+        )
+
+        assert stats.total_mails == 120
+        assert stats.total_exported == 120
 
     def test_respects_state_and_skips_processed(self, tmp_path, make_mail):
         mails = tuple(make_mail(i) for i in range(3))

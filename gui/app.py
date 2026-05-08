@@ -192,7 +192,7 @@ class Msg2mdApp:
         ).grid(row=2, column=0, sticky="w", pady=(10, 0))
         ttk.Checkbutton(
             frame_behavior,
-            text="Use streaming mode (recommended for 1000+ emails)",
+            text="Use streaming mode (batch recent Outlook mail first)",
             variable=self._var_use_streaming,
         ).grid(row=3, column=0, sticky="w", pady=(6, 0))
 
@@ -422,7 +422,7 @@ class Msg2mdApp:
             with_attachments=self._var_with_attachments.get(),
             export_mode=export_mode,
             use_streaming=self._var_use_streaming.get(),
-            batch_size=1000,
+            batch_size=50,
             progress_queue=self._progress_queue,
             complete_queue=self._complete_queue,
         )

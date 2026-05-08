@@ -47,7 +47,11 @@ class LocalOutlookClient:
         self._platform_name = platform_name
         self._outlook_app = outlook_app
 
-    def iter_all_mails(self, folders: Tuple[str, ...] | None = None) -> Iterator[MailLike]:
+    def iter_all_mails(
+        self,
+        folders: Tuple[str, ...] | None = None,
+        newest_first: bool = False,
+    ) -> Iterator[MailLike]:
         current_platform = (self._platform_name or platform.system()).lower()
         if current_platform != "windows":
             raise RuntimeError("LocalOutlookClient requires Windows with Outlook installed")
@@ -75,6 +79,7 @@ class LocalOutlookClient:
                 selected=selected,
                 parent_path="",
                 root_names=root_names,
+                newest_first=newest_first,
             )
 
     def save_attachments(self, message_id: str, output_dir: Path) -> Tuple[SavedAttachment, ...]:
@@ -194,13 +199,14 @@ class LocalOutlookClient:
         selected: tuple[str, ...] | None,
         parent_path: str,
         root_names: tuple[str, ...],
+        newest_first: bool,
     ) -> Iterator[MailLike]:
         folder_name = str(getattr(folder, "Name", "") or "").strip()
         segment = self._normalize_folder_path(folder_name) if folder_name else ""
         current_path = "/".join(part for part in (parent_path, segment) if part)
 
         if self._path_matches(current_path, selected, root_names):
-            for item in self._iter_folder_items(folder):
+            for item in self._iter_folder_items(folder, newest_first=newest_first):
                 try:
                     item_class = getattr(item, "Class", None)
                 except Exception as exc:
@@ -225,15 +231,29 @@ class LocalOutlookClient:
                 selected=selected,
                 parent_path=current_path,
                 root_names=root_names,
+                newest_first=newest_first,
             )
 
-    def _iter_folder_items(self, folder: Any) -> Iterator[Any]:
+    def _iter_folder_items(self, folder: Any, *, newest_first: bool = False) -> Iterator[Any]:
         try:
             items = getattr(folder, "Items", None)
         except Exception:
             return
         if items is None:
             return
+
+        if newest_first:
+            try:
+                sort_items = getattr(folder, "Items", None)
+            except Exception:
+                sort_items = None
+            if sort_items is not None and hasattr(sort_items, "Sort"):
+                try:
+                    sort_items.Sort("[SentOn]", True)
+                    items = sort_items
+                except Exception as exc:
+                    if not _is_com_error(exc):
+                        raise
 
         try:
             count = int(getattr(items, "Count", 0))

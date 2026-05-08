@@ -579,6 +579,8 @@ def _build_parser() -> argparse.ArgumentParser:
         default="incremental",
         help="Export mode: incremental skips processed messages; overwrite regenerates matching exports",
     )
+    export_parser.add_argument("--streaming", action="store_true", help="Use streaming export batches (Outlook incremental only)")
+    export_parser.add_argument("--batch-size", type=int, default=50, help="Streaming batch size")
 
     fetch_parser = sub.add_parser("fetch-attachments", help="Download attachments on demand")
     fetch_parser.add_argument("--output", required=True, type=Path)
@@ -607,6 +609,32 @@ def main(argv: Iterable[str] | None = None) -> int:
             parser.error("--since must be less than or equal to --until")
         folders = tuple(args.folders) if args.folders else None
         try:
+            if args.streaming:
+                if args.export_mode != "incremental":
+                    parser.error("--streaming only supports incremental export mode")
+                if args.source != "outlook":
+                    parser.error("--streaming is only supported for Outlook source")
+                if args.batch_size <= 0:
+                    parser.error("--batch-size must be greater than 0")
+                from optimized_export import StreamingExporter
+
+                exporter = StreamingExporter(batch_size=args.batch_size)
+                stats = exporter.export_streaming(
+                    output_dir=args.output,
+                    state_path=args.state,
+                    index_path=args.index,
+                    source=source,
+                    since_ts=since_ts,
+                    until_ts=until_ts,
+                    folders=folders,
+                    timezone_mode=args.timezone,
+                    with_attachments=args.with_attachments,
+                    export_mode=args.export_mode,
+                )
+                print(
+                    f"total={stats.total_mails} exported={stats.total_exported} skipped={stats.total_skipped} files={stats.total_files_written} attachments={stats.total_attachments_downloaded}"
+                )
+                return 0
             stats = export_all(
                 output_dir=args.output,
                 state_path=args.state,

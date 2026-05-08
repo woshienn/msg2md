@@ -192,7 +192,11 @@ class StreamingExporter:
         """Iterate through mails in batch-sized chunks."""
         current_batch: List[MailLike] = []
 
-        for mail in source.iter_all_mails(folders=folders):
+        iter_kwargs = {"folders": folders}
+        if isinstance(source, LocalOutlookClient):
+            iter_kwargs["newest_first"] = True
+
+        for mail in source.iter_all_mails(**iter_kwargs):
             if since_ts is not None and mail.sent_ts < since_ts:
                 continue
 
