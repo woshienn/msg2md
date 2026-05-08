@@ -219,15 +219,22 @@ class Msg2mdApp:
             "Examples: Inbox, Sent Items, Archive/2025",
             wraplength=320,
         ).pack(anchor="w", fill="x", pady=(4, 0))
-
-        frame_options = ttk.LabelFrame(body, text="Options", padding=10, style="Section.TLabelframe")
-        frame_options.grid(row=2, column=1, sticky="nsew", padx=(8, 0), pady=(0, 8))
-        frame_options.columnconfigure(0, weight=1)
         self._hint_label(
-            frame_options,
-            "Use Outlook folders only when source is Outlook. MSG and PST ignore folder filtering.",
+            frame_folders,
+            "MSG and PST ignore folder filtering.",
             wraplength=320,
-        ).grid(row=0, column=0, sticky="ew")
+        ).pack(anchor="w", fill="x", pady=(4, 0))
+
+        frame_actions = ttk.LabelFrame(body, text="Actions", padding=10, style="Section.TLabelframe")
+        frame_actions.grid(row=2, column=1, sticky="nsew", padx=(8, 0), pady=(0, 8))
+        frame_actions.columnconfigure(0, weight=1)
+        frame_actions.columnconfigure(1, weight=1)
+
+        self._btn_start = ttk.Button(frame_actions, text="Start Export", command=self._start_export, width=18)
+        self._btn_start.grid(row=0, column=0, sticky="ew")
+        self._btn_stop = ttk.Button(frame_actions, text="Stop", command=self._stop_export, state="disabled", width=18)
+        self._btn_stop.grid(row=0, column=1, sticky="ew", padx=(10, 0))
+        self._hint_label(frame_actions, "Ready to export", wraplength=320).grid(row=1, column=0, columnspan=2, sticky="ew", pady=(8, 0))
 
         frame_progress = ttk.LabelFrame(parent, text="Progress", padding=10, style="Section.TLabelframe")
         frame_progress.grid(row=3, column=0, sticky="ew", padx=16, pady=(0, 8))
@@ -239,16 +246,6 @@ class Msg2mdApp:
         self._hint_label(frame_progress, "Detailed activity appears in the log below.", wraplength=720).pack(
             anchor="w", fill="x", pady=(6, 0)
         )
-
-        frame_buttons = ttk.Frame(parent)
-        frame_buttons.grid(row=4, column=0, sticky="ew", padx=16, pady=(0, 8))
-        frame_buttons.columnconfigure(2, weight=1)
-
-        self._btn_start = ttk.Button(frame_buttons, text="Start Export", command=self._start_export, width=16)
-        self._btn_start.grid(row=0, column=0, sticky="w")
-        self._btn_stop = ttk.Button(frame_buttons, text="Stop", command=self._stop_export, state="disabled", width=12)
-        self._btn_stop.grid(row=0, column=1, sticky="w", padx=(8, 0))
-        self._hint_label(frame_buttons, "Ready to export", wraplength=320).grid(row=0, column=2, sticky="e")
 
         frame_log = ttk.LabelFrame(parent, text="Activity Log", padding=10, style="Section.TLabelframe")
         frame_log.grid(row=6, column=0, sticky="nsew", padx=16, pady=(0, 16))
@@ -266,9 +263,8 @@ class Msg2mdApp:
             frame_behavior,
             frame_time,
             frame_folders,
-            frame_options,
+            frame_actions,
             frame_progress,
-            frame_buttons,
             frame_log,
         ):
             self._bind_scrollable_widget(widget)
