@@ -17,7 +17,8 @@ Implemented:
 - On-demand attachment download by `message-id` or `subject-file`
 - Optional in-export attachment download beside each subject markdown export with stable hashed filenames
 - **Windows GUI** (tkinter) for visual export with real-time progress
-- **Streaming batch export** for large mailboxes (1000+ emails) with controlled memory usage
+- **Streaming batch export** for large mailboxes with controlled memory usage
+- **Newest-first Outlook incremental export** in 50-mail streaming batches per folder
 
 ## Requirements
 
@@ -89,6 +90,17 @@ python3 main.py export \
   --index ./exports/state/attachment-index.json
 ```
 
+Export Outlook incrementally in 50-mail streaming batches, newest first within each folder:
+
+```bash
+python3 main.py export \
+  --output ./exports/md \
+  --state ./exports/state/state.json \
+  --index ./exports/state/attachment-index.json \
+  --streaming \
+  --batch-size 50
+```
+
 Export from offline `.msg` files:
 
 ```bash
@@ -142,6 +154,9 @@ Date filter behavior:
 - `--until` ends at `23:59:59` on the given day in selected timezone (full-day inclusive).
 - Use `--timezone utc` for UTC-based filtering and rendering.
 - Both options are optional and can be used independently.
+- `--streaming` is available for Outlook incremental export only.
+- Streaming mode processes 50 mails per batch by default and prefers newer mail first within each matched Outlook folder.
+- Stopping or interrupting a streaming incremental export preserves completed batches through the existing state store.
 
 Output structure:
 - Markdown files are exported under subject folders:
