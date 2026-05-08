@@ -7,6 +7,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterator, Tuple
 
+try:
+    import pywintypes  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover
+    pywintypes = None
+
 from subject_grouper import AttachmentMeta, MailLike
 
 
@@ -16,6 +21,12 @@ _ATTACHMENT_CONTENT_ID_PROPTAG = "http://schemas.microsoft.com/mapi/proptag/0x37
 _ATTACHMENT_CONTENT_LOCATION_PROPTAG = "http://schemas.microsoft.com/mapi/proptag/0x3713001F"
 _ATTACHMENT_FLAGS_PROPTAG = "http://schemas.microsoft.com/mapi/proptag/0x37140003"
 _ATTACHMENT_HIDDEN_PROPTAG = "http://schemas.microsoft.com/mapi/proptag/0x7FFE000B"
+
+
+def _is_com_error(exc: Exception) -> bool:
+    if pywintypes is None:
+        return False
+    return isinstance(exc, pywintypes.com_error)
 
 
 class FolderSelectorError(ValueError):
@@ -189,11 +200,22 @@ class LocalOutlookClient:
         current_path = "/".join(part for part in (parent_path, segment) if part)
 
         if self._path_matches(current_path, selected, root_names):
-            for item in folder.Items:
-                if getattr(item, "Class", None) != MAIL_ITEM_CLASS:
+            for item in self._iter_folder_items(folder):
+                try:
+                    item_class = getattr(item, "Class", None)
+                except Exception as exc:
+                    if _is_com_error(exc):
+                        continue
+                    raise
+                if item_class != MAIL_ITEM_CLASS:
                     continue
 
-                mail = self._to_maillike(item)
+                try:
+                    mail = self._to_maillike(item)
+                except Exception as exc:
+                    if _is_com_error(exc):
+                        continue
+                    raise
                 if mail is not None:
                     yield mail
 
@@ -204,6 +226,33 @@ class LocalOutlookClient:
                 parent_path=current_path,
                 root_names=root_names,
             )
+
+    def _iter_folder_items(self, folder: Any) -> Iterator[Any]:
+        try:
+            items = getattr(folder, "Items", None)
+        except Exception:
+            return
+        if items is None:
+            return
+
+        try:
+            count = int(getattr(items, "Count", 0))
+        except Exception:
+            try:
+                yield from items
+            except Exception as exc:
+                if _is_com_error(exc):
+                    return
+                raise
+            return
+
+        for index in range(1, count + 1):
+            try:
+                yield items.Item(index)
+            except Exception as exc:
+                if _is_com_error(exc):
+                    continue
+                raise
 
     def _to_maillike(self, item: Any) -> MailLike | None:
         message_id = str(getattr(item, "EntryID", "") or "").strip()

@@ -6,6 +6,10 @@ import pytest
 from outlook_client import FolderSelectorError, LocalOutlookClient
 
 
+class _FakeComError(Exception):
+    pass
+
+
 class _FakeMailItem:
     Class = 43
 
@@ -34,6 +38,13 @@ class _FakeMailItem:
         self.SentOn = ts
         self.Body = body
         self.HTMLBody = html_body
+
+
+class _FakeBrokenComMailItem:
+    def __getattr__(self, name: str):
+        if name in {"Class", "EntryID"}:
+            raise _FakeComError("No such interface supported")
+        raise AttributeError(name)
 
 
 class _FakeMailItemWithBrokenAttachmentsProperty(_FakeMailItem):
@@ -72,9 +83,25 @@ class _FakePropertyAccessor:
 class _FakeItems:
     def __init__(self, items):
         self._items = items
+        self.Count = len(items)
 
     def __iter__(self):
         return iter(self._items)
+
+    def Item(self, index: int):
+        return self._items[index - 1]
+
+
+class _FakeItemsWithBrokenItem:
+    def __init__(self, items, broken_index: int):
+        self._items = items
+        self.Count = len(items)
+        self._broken_index = broken_index
+
+    def Item(self, index: int):
+        if index == self._broken_index:
+            raise _FakeComError("No such interface supported")
+        return self._items[index - 1]
 
 
 class _FakeFolders:
@@ -88,7 +115,7 @@ class _FakeFolders:
 class _FakeFolder:
     def __init__(self, name: str, items=(), folders=()):
         self.Name = name
-        self.Items = _FakeItems(items)
+        self.Items = items if hasattr(items, "Item") else _FakeItems(items)
         self.Folders = _FakeFolders(folders)
 
 
@@ -380,6 +407,63 @@ def test_local_outlook_client_accepts_root_prefixed_selector():
 
     assert len(mails) == 1
     assert mails[0].message_id == "archive-1"
+
+
+
+def test_local_outlook_client_skips_items_with_broken_com_interface(monkeypatch):
+    good_mail = _FakeMailItem(
+        entry_id="good-1",
+        subject="Topic",
+        sender="a@example.com",
+        to="b@example.com",
+        ts=1_700_000_000,
+    )
+    nested = _FakeFolder(name="Nested", items=(_FakeBrokenComMailItem(), good_mail), folders=())
+    root = _FakeFolder(name="Mailbox", items=(), folders=(nested,))
+    ns = _FakeNamespace((root,))
+    app = _FakeApp(ns)
+
+    import outlook_client as module
+
+    monkeypatch.setattr(module, "_is_com_error", lambda exc: isinstance(exc, _FakeComError))
+
+    client = LocalOutlookClient(platform_name="Windows", outlook_app=app)
+    mails = tuple(client.iter_all_mails())
+
+    assert len(mails) == 1
+    assert mails[0].message_id == "good-1"
+
+
+
+def test_local_outlook_client_skips_broken_item_fetch_and_continues(monkeypatch):
+    first_mail = _FakeMailItem(
+        entry_id="good-1",
+        subject="First",
+        sender="a@example.com",
+        to="b@example.com",
+        ts=1_700_000_000,
+    )
+    second_mail = _FakeMailItem(
+        entry_id="good-2",
+        subject="Second",
+        sender="a@example.com",
+        to="b@example.com",
+        ts=1_700_000_100,
+    )
+    items = _FakeItemsWithBrokenItem((first_mail, object(), second_mail), broken_index=2)
+    nested = _FakeFolder(name="Nested", items=items, folders=())
+    root = _FakeFolder(name="Mailbox", items=(), folders=(nested,))
+    ns = _FakeNamespace((root,))
+    app = _FakeApp(ns)
+
+    import outlook_client as module
+
+    monkeypatch.setattr(module, "_is_com_error", lambda exc: isinstance(exc, _FakeComError))
+
+    client = LocalOutlookClient(platform_name="Windows", outlook_app=app)
+    mails = tuple(client.iter_all_mails())
+
+    assert [mail.message_id for mail in mails] == ["good-1", "good-2"]
 
 
 
