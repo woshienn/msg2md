@@ -201,7 +201,53 @@ def test_main_export_streaming_command(monkeypatch, capsys, tmp_path: Path):
 
 
 
-def test_main_export_defaults_to_local_timezone(monkeypatch, tmp_path: Path):
+def test_main_export_streaming_overwrite_command(monkeypatch, capsys, tmp_path: Path):
+    called = {}
+
+    class _FakeExporter:
+        def __init__(self, batch_size):
+            called["batch_size"] = batch_size
+
+        def export_streaming(self, **kwargs):
+            called.update(kwargs)
+            return type(
+                "_Stats",
+                (),
+                {
+                    "total_mails": 5,
+                    "total_exported": 4,
+                    "total_skipped": 1,
+                    "total_files_written": 2,
+                    "total_attachments_downloaded": 0,
+                },
+            )()
+
+    monkeypatch.setattr("optimized_export.StreamingExporter", _FakeExporter)
+
+    code = main(
+        [
+            "export",
+            "--output",
+            str(tmp_path / "out"),
+            "--state",
+            str(tmp_path / "state.json"),
+            "--index",
+            str(tmp_path / "attachment-index.json"),
+            "--streaming",
+            "--batch-size",
+            "50",
+            "--export-mode",
+            "overwrite",
+        ]
+    )
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "total=5 exported=4 skipped=1 files=2 attachments=0" in out
+    assert called["batch_size"] == 50
+    assert called["export_mode"] == "overwrite"
+
+
     called = {}
 
     def _fake_export_all(*args, **kwargs):

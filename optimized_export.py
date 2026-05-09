@@ -93,9 +93,6 @@ class StreamingExporter:
         """
         import time
 
-        if export_mode != "incremental":
-            raise ValueError("Streaming export only supports incremental mode")
-
         store = StateStore(state_path)
         output_dir.mkdir(parents=True, exist_ok=True)
 

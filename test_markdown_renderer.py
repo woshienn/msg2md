@@ -833,9 +833,13 @@ def test_render_group_markdown_strips_original_message_for_one_line_reply():
 
     content = render_group_markdown(group)
 
-    assert "Thanks" in content
-    assert "-----Original Message-----" in content
-    assert "Old content" in content
+    assert "- Mail count: 2" in content
+    assert "## Mail 1" in content
+    assert "## Mail 2" in content
+    assert "Thanks" in content.split("## Mail 2")[0]
+    assert "- From: alice@example.com" in content.split("## Mail 2")[1]
+    assert "Old content" in content.split("## Mail 2")[1]
+    assert "-----Original Message-----" not in content.split("## Mail 2")[1]
 
 
 
@@ -864,10 +868,14 @@ def test_render_group_markdown_strips_original_message_block_in_text_body():
 
     content = render_group_markdown(group)
 
-    assert "Latest update" in content
-    assert "Please review the draft" in content
-    assert "-----Original Message-----" in content
-    assert "Old content" in content
+    assert "- Mail count: 2" in content
+    assert "## Mail 1" in content
+    assert "## Mail 2" in content
+    assert "Latest update" in content.split("## Mail 2")[0]
+    assert "Please review the draft" in content.split("## Mail 2")[0]
+    assert "- From: alice@example.com" in content.split("## Mail 2")[1]
+    assert "Old content" in content.split("## Mail 2")[1]
+    assert "-----Original Message-----" not in content.split("## Mail 2")[1]
 
 
 def test_render_group_markdown_strips_on_wrote_pattern():
@@ -1725,4 +1733,134 @@ def test_render_group_markdown_keeps_message_id_line_without_reply_context():
 
     assert "Message-ID: <2@example.com>" in content
     assert "Root cause confirmed" in content
+
+
+def test_render_group_markdown_handles_missing_message_id():
+    """Test that mail without message_id gets a generated ID."""
+    group = GroupedMail(
+        group_key="topic",
+        subject="Topic",
+        mails=(
+            _mail(
+                "",  # empty message_id
+                "Topic",
+                "a@example.com",
+                ("b@example.com",),
+                1_700_000_000,
+                body_text="Test content",
+            ),
+        ),
+    )
+
+    content = render_group_markdown(group)
+
+    # Should have a Message-ID line even though original was empty
+    assert "- Message-ID:" in content
+    # Generated ID should not be empty
+    msg_id_line = [line for line in content.splitlines() if "- Message-ID:" in line][0]
+    msg_id = msg_id_line.split("- Message-ID:")[1].strip()
+    assert msg_id != ""
+    assert "generated-" in msg_id or msg_id != ""
+
+
+def test_render_group_markdown_parses_outlook_from_line_after_separator():
+    """Test that '-----Original Message-----' followed by 'From:' line is parsed correctly."""
+    group = GroupedMail(
+        group_key="topic",
+        subject="Topic",
+        mails=(
+            _mail(
+                "new@example.com",
+                "RE: Topic",
+                "b@example.com",
+                ("a@example.com",),
+                1_700_000_100,
+                body_text=(
+                    "Latest update\n\n"
+                    "-----Original Message-----\n"
+                    "From: original@example.com\n"
+                    "Sent: Monday\n"
+                    "To: recipient@example.com\n"
+                    "Subject: Original Topic\n\n"
+                    "Old content"
+                ),
+            ),
+        ),
+    )
+
+    content = render_group_markdown(group)
+
+    # Should have expanded to two mails
+    assert "- Mail count: 2" in content
+    # First mail (newest) should have original sender b@example.com
+    assert "## Mail 1" in content
+    assert "- From: b@example.com" in content
+    # Second mail (embedded history) should have From: original@example.com
+    assert "## Mail 2" in content
+    assert "- From: original@example.com" in content
+    assert "- Subject: Original Topic" in content
+    assert "Old content" in content
+    # The raw "-----Original Message-----" should not appear in body
+    assert "-----Original Message-----" not in content.split("## Mail 2")[1] if "## Mail 2" in content else True
+
+
+def test_render_group_markdown_handles_no_blank_line_after_separator():
+    """Test Outlook format without blank line after '-----Original Message-----'."""
+    group = GroupedMail(
+        group_key="topic",
+        subject="Topic",
+        mails=(
+            _mail(
+                "new@example.com",
+                "RE: Topic",
+                "b@example.com",
+                ("a@example.com",),
+                1_700_000_100,
+                body_text=(
+                    "Latest update\n\n"
+                    "-----Original Message-----\n"
+                    "From: original@example.com\n"
+                    "Sent: Monday\n\n"
+                    "Old content"
+                ),
+            ),
+        ),
+    )
+
+    content = render_group_markdown(group)
+
+    assert "- Mail count: 2" in content
+    assert "## Mail 2" in content
+    assert "- From: original@example.com" in content
+    assert "Old content" in content
+
+
+def test_render_group_markdown_handles_from_with_angle_brackets():
+    """Test From: line with angle brackets like 'From: Name <email@example.com>'."""
+    group = GroupedMail(
+        group_key="topic",
+        subject="Topic",
+        mails=(
+            _mail(
+                "new@example.com",
+                "RE: Topic",
+                "b@example.com",
+                ("a@example.com",),
+                1_700_000_100,
+                body_text=(
+                    "Latest update\n\n"
+                    "-----Original Message-----\n"
+                    "From: Alice Johnson <alice@example.com>\n"
+                    "Sent: Monday\n\n"
+                    "Old content"
+                ),
+            ),
+        ),
+    )
+
+    content = render_group_markdown(group)
+
+    assert "- Mail count: 2" in content
+    assert "## Mail 2" in content
+    assert "- From: Alice Johnson <alice@example.com>" in content
 

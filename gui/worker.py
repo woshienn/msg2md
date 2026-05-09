@@ -126,7 +126,7 @@ class ExportWorker(threading.Thread):
 
         try:
             source = _build_source(self._source_name, self._input_path)
-            if self._use_streaming and self._export_mode == "incremental":
+            if self._use_streaming:
                 stats = self._exporter.export_streaming(
                     output_dir=self._output_dir,
                     state_path=self._state_path,

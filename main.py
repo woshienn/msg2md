@@ -579,7 +579,7 @@ def _build_parser() -> argparse.ArgumentParser:
         default="incremental",
         help="Export mode: incremental skips processed messages; overwrite regenerates matching exports",
     )
-    export_parser.add_argument("--streaming", action="store_true", help="Use streaming export batches (Outlook incremental only)")
+    export_parser.add_argument("--streaming", action="store_true", help="Use streaming export batches (Outlook source)")
     export_parser.add_argument("--batch-size", type=int, default=50, help="Streaming batch size")
 
     fetch_parser = sub.add_parser("fetch-attachments", help="Download attachments on demand")
@@ -610,8 +610,6 @@ def main(argv: Iterable[str] | None = None) -> int:
         folders = tuple(args.folders) if args.folders else None
         try:
             if args.streaming:
-                if args.export_mode != "incremental":
-                    parser.error("--streaming only supports incremental export mode")
                 if args.source != "outlook":
                     parser.error("--streaming is only supported for Outlook source")
                 if args.batch_size <= 0:

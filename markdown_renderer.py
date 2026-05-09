@@ -693,7 +693,10 @@ def _has_embedded_strong_split_headers(segment_lines: list[str]) -> bool:
 
 
 def _has_embedded_loose_split_headers(segment_lines: list[str]) -> bool:
-    return _segment_header_field_count(segment_lines) >= 2
+    normalized = [_strip_quote_marker(line).strip() for line in segment_lines]
+    has_from = any(re.match(r"^(from|发件人)\s*[:：]\s*", line, re.IGNORECASE) for line in normalized)
+    has_message_id = any(_embedded_message_id_from_line(line) for line in segment_lines)
+    return has_message_id or has_from
 
 
 def _is_header_continuation_line(line: str, previous_line: str) -> bool:
@@ -751,7 +754,7 @@ def _split_embedded_mail_segments(
         _has_embedded_strong_split_headers(segment_lines)
         for segment_lines in historical_segments
     )
-    split_is_loose = len(historical_segments) >= 2 and all(
+    split_is_loose = all(
         _has_embedded_loose_split_headers(segment_lines)
         for segment_lines in historical_segments
     )
@@ -947,6 +950,13 @@ def _attachment_lines(
     return lines
 
 
+def _display_message_id(mail: MailLike, idx: int) -> str:
+    raw = mail.message_id.strip()
+    if raw:
+        return raw
+    return f"generated-{mail.sent_ts}-{idx}"
+
+
 def render_group_markdown(
     group: GroupedMail,
     *,
@@ -985,7 +995,7 @@ def render_group_markdown(
         attachment_count = sum(1 for line in rendered_attachment_lines if line.startswith("- [") or re.match(r"^- [^\[]", line))
         header_lines = [
             f"## Mail {idx}",
-            f"- Message-ID: {mail.message_id}",
+            f"- Message-ID: {_display_message_id(mail, idx)}",
             f"- Subject: {mail.subject}",
             f"- From: {mail.sender}",
             f"- To: {recipients}",
