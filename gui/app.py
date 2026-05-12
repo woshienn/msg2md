@@ -627,7 +627,7 @@ class Msg2mdApp:
             if not exe_text:
                 raise ValueError("EXE path is required")
             schedule_time = var_time.get().strip()
-            if schedule_time and not re.fullmatch(r"(?:[01]\\d|2[0-3]):[0-5]\\d", schedule_time):
+            if schedule_time and not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", schedule_time):
                 raise ValueError("Schedule time must be HH:MM in 24-hour format")
             output_dir = Path(var_output.get().strip())
             if not str(output_dir).strip():
