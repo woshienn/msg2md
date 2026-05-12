@@ -503,6 +503,7 @@ class Msg2mdApp:
         frame = ttk.Frame(dialog, padding=12)
         frame.pack(fill="both", expand=True)
         frame.columnconfigure(1, weight=1)
+        frame.columnconfigure(2, weight=0)
 
         var_exe = tk.StringVar(value=self._var_auto_exe.get())
         var_startup_name = tk.StringVar(value=self._var_auto_startup_name.get())
@@ -522,6 +523,12 @@ class Msg2mdApp:
 
         ttk.Label(frame, text="EXE Path").grid(row=0, column=0, sticky="w")
         ttk.Entry(frame, textvariable=var_exe).grid(row=0, column=1, sticky="ew", padx=(8, 0))
+        ttk.Button(
+            frame,
+            text="Browse...",
+            command=lambda: _browse_exe_path(),
+            width=12,
+        ).grid(row=0, column=2, sticky="w", padx=(8, 0))
 
         ttk.Label(frame, text="Startup Name").grid(row=1, column=0, sticky="w", pady=(8, 0))
         ttk.Entry(frame, textvariable=var_startup_name).grid(row=1, column=1, sticky="ew", padx=(8, 0), pady=(8, 0))
@@ -536,6 +543,12 @@ class Msg2mdApp:
 
         ttk.Label(frame, text="Output").grid(row=5, column=0, sticky="w")
         ttk.Entry(frame, textvariable=var_output).grid(row=5, column=1, sticky="ew", padx=(8, 0))
+        ttk.Button(
+            frame,
+            text="Browse...",
+            command=lambda: _browse_output_dir(),
+            width=12,
+        ).grid(row=5, column=2, sticky="w", padx=(8, 0))
 
         ttk.Label(frame, text="Source").grid(row=6, column=0, sticky="w", pady=(8, 0))
         ttk.Combobox(frame, textvariable=var_source, values=("outlook", "msg", "pst"), state="readonly", width=16).grid(
@@ -544,6 +557,12 @@ class Msg2mdApp:
 
         ttk.Label(frame, text="Input (msg/pst)").grid(row=7, column=0, sticky="w", pady=(8, 0))
         ttk.Entry(frame, textvariable=var_input).grid(row=7, column=1, sticky="ew", padx=(8, 0), pady=(8, 0))
+        ttk.Button(
+            frame,
+            text="Browse...",
+            command=lambda: _browse_input_path(),
+            width=12,
+        ).grid(row=7, column=2, sticky="w", padx=(8, 0), pady=(8, 0))
 
         opts = ttk.Frame(frame)
         opts.grid(row=8, column=0, columnspan=2, sticky="ew", pady=(8, 0))
@@ -569,6 +588,38 @@ class Msg2mdApp:
 
         ttk.Label(frame, text="Folders (space-separated, outlook only)").grid(row=11, column=0, sticky="w", pady=(8, 0))
         ttk.Entry(frame, textvariable=var_folders).grid(row=11, column=1, sticky="ew", padx=(8, 0), pady=(8, 0))
+
+        def _browse_exe_path() -> None:
+            selected = filedialog.askopenfilename(
+                title="Select EXE file",
+                filetypes=(("Executable", "*.exe"), ("All files", "*.*")),
+            )
+            if selected:
+                var_exe.set(selected)
+
+        def _browse_output_dir() -> None:
+            selected = filedialog.askdirectory(title="Select output directory")
+            if selected:
+                var_output.set(selected)
+
+        def _browse_input_path() -> None:
+            source_name = var_source.get().strip().lower()
+            if source_name == "msg":
+                selected = filedialog.askopenfilename(
+                    title="Select MSG file",
+                    filetypes=(("Outlook MSG", "*.msg"), ("All files", "*.*")),
+                )
+                if not selected:
+                    selected = filedialog.askdirectory(title="Or select directory containing MSG files")
+            elif source_name == "pst":
+                selected = filedialog.askopenfilename(
+                    title="Select PST file",
+                    filetypes=(("Outlook PST", "*.pst"), ("All files", "*.*")),
+                )
+            else:
+                selected = ""
+            if selected:
+                var_input.set(selected)
 
         def _collect_args() -> tuple[Path, str, str, str, str]:
             _ensure_windows()
