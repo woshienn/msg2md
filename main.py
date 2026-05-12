@@ -5,6 +5,7 @@ import hashlib
 import logging
 import os
 import re
+import subprocess
 import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -533,6 +534,73 @@ def _build_source(source_name: str, input_path: Path | None):
     raise ValueError(f"unsupported source: {source_name}")
 
 
+def _ensure_windows() -> None:
+    if os.name != "nt":
+        raise ValueError("This command is only supported on Windows")
+
+
+def _windows_startup_folder() -> Path:
+    appdata = os.environ.get("APPDATA")
+    if not appdata:
+        raise ValueError("APPDATA is not set")
+    return Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
+
+
+def _windows_write_startup_cmd(*, app_name: str, exe_path: Path, args: str = "") -> Path:
+    startup_dir = _windows_startup_folder()
+    startup_dir.mkdir(parents=True, exist_ok=True)
+    script_path = startup_dir / f"{app_name}.cmd"
+    quoted_exe = f'"{str(exe_path)}"'
+    command_line = f"{quoted_exe} {args}".strip()
+    script_content = f"@echo off\r\nstart \"\" {command_line}\r\n"
+    _write_text_atomically(script_path, script_content)
+    return script_path
+
+
+def _windows_delete_startup_cmd(*, app_name: str) -> None:
+    script_path = _windows_startup_folder() / f"{app_name}.cmd"
+    script_path.unlink(missing_ok=True)
+
+
+def _run_schtasks(arguments: tuple[str, ...]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["schtasks", *arguments],
+        check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+
+
+def _windows_upsert_daily_task(*, task_name: str, exe_path: Path, start_time: str, args: str = "") -> None:
+    task_run = f'"{str(exe_path)}" {args}'.strip()
+    result = _run_schtasks(
+        (
+            "/Create",
+            "/F",
+            "/SC",
+            "DAILY",
+            "/TN",
+            task_name,
+            "/TR",
+            task_run,
+            "/ST",
+            start_time,
+        )
+    )
+    if result.returncode != 0:
+        message = (result.stderr or result.stdout).strip() or "unknown schtasks error"
+        raise ValueError(f"Failed to create scheduled task: {message}")
+
+
+def _windows_delete_task(*, task_name: str) -> None:
+    result = _run_schtasks(("/Delete", "/F", "/TN", task_name))
+    if result.returncode != 0 and "cannot find" not in (result.stderr or "").lower():
+        message = (result.stderr or result.stdout).strip() or "unknown schtasks error"
+        raise ValueError(f"Failed to delete scheduled task: {message}")
+
+
 def fetch_attachments_on_demand(
     output_dir: Path,
     index_path: Path,
@@ -590,6 +658,29 @@ def _build_parser() -> argparse.ArgumentParser:
     fetch_parser.add_argument("--source", choices=("outlook", "msg", "pst"), default="outlook")
     fetch_parser.add_argument("--input", required=False, type=Path, help="Input file or directory for msg/pst sources")
 
+    startup_parser = sub.add_parser("startup", help="Configure Windows startup entry")
+    startup_sub = startup_parser.add_subparsers(dest="startup_command", required=True)
+
+    startup_enable = startup_sub.add_parser("enable", help="Enable app auto-start on Windows login")
+    startup_enable.add_argument("--app-name", required=False, default="msg2md")
+    startup_enable.add_argument("--exe", required=True, type=Path, help="Path to msg2md exe")
+    startup_enable.add_argument("--args", required=False, default="", help="Arguments passed to exe")
+
+    startup_disable = startup_sub.add_parser("disable", help="Disable app auto-start on Windows login")
+    startup_disable.add_argument("--app-name", required=False, default="msg2md")
+
+    schedule_parser = sub.add_parser("schedule", help="Configure Windows scheduled run")
+    schedule_sub = schedule_parser.add_subparsers(dest="schedule_command", required=True)
+
+    schedule_enable = schedule_sub.add_parser("enable", help="Create/update daily scheduled task")
+    schedule_enable.add_argument("--task-name", required=False, default="msg2md-daily")
+    schedule_enable.add_argument("--exe", required=True, type=Path, help="Path to msg2md exe")
+    schedule_enable.add_argument("--time", required=True, help="Daily start time in HH:MM (24h)")
+    schedule_enable.add_argument("--args", required=False, default="", help="Arguments passed to exe")
+
+    schedule_disable = schedule_sub.add_parser("disable", help="Delete scheduled task")
+    schedule_disable.add_argument("--task-name", required=False, default="msg2md-daily")
+
     return parser
 
 
@@ -610,8 +701,6 @@ def main(argv: Iterable[str] | None = None) -> int:
         folders = tuple(args.folders) if args.folders else None
         try:
             if args.streaming:
-                if args.source != "outlook":
-                    parser.error("--streaming is only supported for Outlook source")
                 if args.batch_size <= 0:
                     parser.error("--batch-size must be greater than 0")
                 from optimized_export import StreamingExporter
@@ -666,6 +755,41 @@ def main(argv: Iterable[str] | None = None) -> int:
         )
         print(f"requested={stats.requested} downloaded={stats.downloaded}")
         return 0
+
+    if args.command == "startup":
+        try:
+            _ensure_windows()
+            if args.startup_command == "enable":
+                script_path = _windows_write_startup_cmd(app_name=args.app_name, exe_path=args.exe, args=args.args)
+                print(f"startup_enabled={script_path}")
+                return 0
+            if args.startup_command == "disable":
+                _windows_delete_startup_cmd(app_name=args.app_name)
+                print("startup_disabled=true")
+                return 0
+        except ValueError as exc:
+            parser.error(str(exc))
+
+    if args.command == "schedule":
+        try:
+            _ensure_windows()
+            if args.schedule_command == "enable":
+                if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", args.time):
+                    parser.error("--time must be HH:MM in 24-hour format")
+                _windows_upsert_daily_task(
+                    task_name=args.task_name,
+                    exe_path=args.exe,
+                    start_time=args.time,
+                    args=args.args,
+                )
+                print("schedule_enabled=true")
+                return 0
+            if args.schedule_command == "disable":
+                _windows_delete_task(task_name=args.task_name)
+                print("schedule_disabled=true")
+                return 0
+        except ValueError as exc:
+            parser.error(str(exc))
 
     return 1
 

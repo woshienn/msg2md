@@ -159,22 +159,23 @@ class TestStreamingExporter:
         assert stats2.total_exported == 0
         assert stats2.total_skipped == 0
 
-    def test_overwrite_mode_is_rejected_by_streaming_export(self, tmp_path, make_mail):
+    def test_streaming_overwrite_mode_exports(self, tmp_path, make_mail):
         mails = tuple(make_mail(i, subject=f"Subject {i}") for i in range(3))
         output_dir = tmp_path / "out"
         state_path = tmp_path / "state.json"
         index_path = tmp_path / "index.json"
 
         exporter = StreamingExporter(batch_size=10)
+        stats = exporter.export_streaming(
+            output_dir=output_dir,
+            state_path=state_path,
+            index_path=index_path,
+            source=FakeMailSource(mails),
+            export_mode="overwrite",
+        )
 
-        with pytest.raises(ValueError, match="only supports incremental"):
-            exporter.export_streaming(
-                output_dir=output_dir,
-                state_path=state_path,
-                index_path=index_path,
-                source=FakeMailSource(mails),
-                export_mode="overwrite",
-            )
+        assert stats.total_mails == 3
+        assert stats.total_exported == 3
 
     def test_progress_callback_receives_updates(self, tmp_path, make_mail):
         mails = tuple(make_mail(i) for i in range(4))

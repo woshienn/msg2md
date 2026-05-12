@@ -91,7 +91,69 @@ class TestGuiLayout:
         assert not worker.is_alive()
 
 
-class TestSourceInputNormalization:
+    def test_build_automation_export_args_with_all_options(self):
+        from gui.app import Msg2mdApp
+
+        args = Msg2mdApp._build_automation_export_args(
+            object(),
+            output_dir=Path("C:/msg2md/md"),
+            state_path=Path("C:/msg2md/md/state/state.json"),
+            index_path=Path("C:/msg2md/md/state/attachment-index.json"),
+            source_name="pst",
+            input_path=Path("C:/archives/a.pst"),
+            timezone_mode="utc",
+            export_mode="overwrite",
+            use_streaming=True,
+            with_attachments=True,
+            batch_size=80,
+            since_text="2026-01-01",
+            until_text="2026-01-31",
+            folders=("Inbox", "Archive/2026"),
+        )
+
+        assert "export" in args
+        assert "--output C:/msg2md/md" in args
+        assert "--state C:/msg2md/md/state/state.json" in args
+        assert "--index C:/msg2md/md/state/attachment-index.json" in args
+        assert "--source pst" in args
+        assert "--input C:/archives/a.pst" in args
+        assert "--timezone utc" in args
+        assert "--export-mode overwrite" in args
+        assert "--streaming" in args
+        assert "--batch-size 80" in args
+        assert "--with-attachments" in args
+        assert "--since 2026-01-01" in args
+        assert "--until 2026-01-31" in args
+        assert "--folders Inbox Archive/2026" in args
+
+    def test_build_automation_export_args_without_optional_fields(self):
+        from gui.app import Msg2mdApp
+
+        args = Msg2mdApp._build_automation_export_args(
+            object(),
+            output_dir=Path("C:/msg2md/md"),
+            state_path=Path("C:/msg2md/md/state/state.json"),
+            index_path=Path("C:/msg2md/md/state/attachment-index.json"),
+            source_name="outlook",
+            input_path=None,
+            timezone_mode="local",
+            export_mode="incremental",
+            use_streaming=False,
+            with_attachments=False,
+            batch_size=50,
+            since_text="",
+            until_text="",
+            folders=None,
+        )
+
+        assert "--input" not in args
+        assert "--streaming" not in args
+        assert "--batch-size" not in args
+        assert "--with-attachments" not in args
+        assert "--since" not in args
+        assert "--until" not in args
+        assert "--folders" not in args
+
     def test_outlook_source_ignores_blank_input(self):
         source_name, input_path = _normalize_source_input("outlook", "   ")
 

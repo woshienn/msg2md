@@ -9,6 +9,7 @@ import logging
 import os
 import platform
 import queue
+import re
 import sys
 import tkinter as tk
 from datetime import datetime
@@ -17,7 +18,15 @@ from tkinter import filedialog, messagebox, scrolledtext, ttk
 from typing import Any, Tuple, cast
 
 from gui.worker import CompleteMessage, ExportWorker, ProgressMessage, _normalize_source_input
-from main import ExportMode, _parse_date_to_ts
+from main import (
+    ExportMode,
+    _ensure_windows,
+    _parse_date_to_ts,
+    _windows_delete_startup_cmd,
+    _windows_delete_task,
+    _windows_upsert_daily_task,
+    _windows_write_startup_cmd,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -234,7 +243,10 @@ class Msg2mdApp:
         self._btn_start.grid(row=0, column=0, sticky="ew")
         self._btn_stop = ttk.Button(frame_actions, text="Stop", command=self._stop_export, state="disabled", width=18)
         self._btn_stop.grid(row=0, column=1, sticky="ew", padx=(10, 0))
-        self._hint_label(frame_actions, "Ready to export", wraplength=320).grid(row=1, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        ttk.Button(frame_actions, text="Automation...", command=self._open_automation_dialog, width=18).grid(
+            row=1, column=0, sticky="ew", pady=(8, 0)
+        )
+        self._hint_label(frame_actions, "Ready to export", wraplength=320).grid(row=2, column=0, columnspan=2, sticky="ew", pady=(8, 0))
 
         frame_progress = ttk.LabelFrame(parent, text="Progress", padding=10, style="Section.TLabelframe")
         frame_progress.grid(row=3, column=0, sticky="ew", padx=16, pady=(0, 8))
@@ -246,6 +258,11 @@ class Msg2mdApp:
         self._hint_label(frame_progress, "Detailed activity appears in the log below.", wraplength=720).pack(
             anchor="w", fill="x", pady=(6, 0)
         )
+
+        self._var_auto_exe = tk.StringVar(value=str(Path(sys.executable).resolve()))
+        self._var_auto_start_time = tk.StringVar(value="09:30")
+        self._var_auto_startup_name = tk.StringVar(value="msg2md")
+        self._var_auto_task_name = tk.StringVar(value="msg2md-daily")
 
         frame_log = ttk.LabelFrame(parent, text="Activity Log", padding=10, style="Section.TLabelframe")
         frame_log.grid(row=6, column=0, sticky="nsew", padx=16, pady=(0, 16))
@@ -428,6 +445,233 @@ class Msg2mdApp:
         )
         self._worker.start()
         self._poll_progress()
+
+    def _build_automation_export_args(
+        self,
+        *,
+        output_dir: Path,
+        state_path: Path,
+        index_path: Path,
+        source_name: str,
+        input_path: Path | None,
+        timezone_mode: str,
+        export_mode: ExportMode,
+        use_streaming: bool,
+        with_attachments: bool,
+        batch_size: int,
+        since_text: str,
+        until_text: str,
+        folders: tuple[str, ...] | None,
+    ) -> str:
+        parts: list[str] = [
+            "export",
+            "--output",
+            str(output_dir),
+            "--state",
+            str(state_path),
+            "--index",
+            str(index_path),
+            "--source",
+            source_name,
+            "--timezone",
+            timezone_mode,
+            "--export-mode",
+            export_mode,
+        ]
+        if input_path is not None:
+            parts.extend(["--input", str(input_path)])
+        if use_streaming:
+            parts.extend(["--streaming", "--batch-size", str(batch_size)])
+        if with_attachments:
+            parts.append("--with-attachments")
+        if since_text:
+            parts.extend(["--since", since_text])
+        if until_text:
+            parts.extend(["--until", until_text])
+        if folders:
+            parts.append("--folders")
+            parts.extend(folders)
+        return " ".join(parts)
+
+    def _open_automation_dialog(self) -> None:
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Automation")
+        dialog.geometry("760x520")
+        dialog.transient(self.root)
+        dialog.grab_set()
+
+        frame = ttk.Frame(dialog, padding=12)
+        frame.pack(fill="both", expand=True)
+        frame.columnconfigure(1, weight=1)
+
+        var_exe = tk.StringVar(value=self._var_auto_exe.get())
+        var_startup_name = tk.StringVar(value=self._var_auto_startup_name.get())
+        var_task_name = tk.StringVar(value=self._var_auto_task_name.get())
+        var_time = tk.StringVar(value=self._var_auto_start_time.get())
+        var_output = tk.StringVar(value=self._var_output.get().strip() or "C:/msg2md/md")
+        var_source = tk.StringVar(value=self._var_source.get())
+        var_input = tk.StringVar(value=self._var_input.get().strip())
+        var_timezone = tk.StringVar(value=self._var_timezone.get())
+        var_mode = tk.StringVar(value=self._var_export_mode.get())
+        var_streaming = tk.BooleanVar(value=self._var_use_streaming.get())
+        var_attachments = tk.BooleanVar(value=self._var_with_attachments.get())
+        var_batch_size = tk.StringVar(value="50")
+        var_since = tk.StringVar(value=self._var_since.get().strip())
+        var_until = tk.StringVar(value=self._var_until.get().strip())
+        var_folders = tk.StringVar(value=" ".join(line.strip() for line in self._text_folders.get("1.0", "end").splitlines() if line.strip()))
+
+        ttk.Label(frame, text="EXE Path").grid(row=0, column=0, sticky="w")
+        ttk.Entry(frame, textvariable=var_exe).grid(row=0, column=1, sticky="ew", padx=(8, 0))
+
+        ttk.Label(frame, text="Startup Name").grid(row=1, column=0, sticky="w", pady=(8, 0))
+        ttk.Entry(frame, textvariable=var_startup_name).grid(row=1, column=1, sticky="ew", padx=(8, 0), pady=(8, 0))
+
+        ttk.Label(frame, text="Task Name").grid(row=2, column=0, sticky="w", pady=(8, 0))
+        ttk.Entry(frame, textvariable=var_task_name).grid(row=2, column=1, sticky="ew", padx=(8, 0), pady=(8, 0))
+
+        ttk.Label(frame, text="Daily Time (HH:MM)").grid(row=3, column=0, sticky="w", pady=(8, 0))
+        ttk.Entry(frame, textvariable=var_time).grid(row=3, column=1, sticky="w", padx=(8, 0), pady=(8, 0))
+
+        ttk.Separator(frame).grid(row=4, column=0, columnspan=2, sticky="ew", pady=10)
+
+        ttk.Label(frame, text="Output").grid(row=5, column=0, sticky="w")
+        ttk.Entry(frame, textvariable=var_output).grid(row=5, column=1, sticky="ew", padx=(8, 0))
+
+        ttk.Label(frame, text="Source").grid(row=6, column=0, sticky="w", pady=(8, 0))
+        ttk.Combobox(frame, textvariable=var_source, values=("outlook", "msg", "pst"), state="readonly", width=16).grid(
+            row=6, column=1, sticky="w", padx=(8, 0), pady=(8, 0)
+        )
+
+        ttk.Label(frame, text="Input (msg/pst)").grid(row=7, column=0, sticky="w", pady=(8, 0))
+        ttk.Entry(frame, textvariable=var_input).grid(row=7, column=1, sticky="ew", padx=(8, 0), pady=(8, 0))
+
+        opts = ttk.Frame(frame)
+        opts.grid(row=8, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        opts.columnconfigure(1, weight=1)
+        ttk.Label(opts, text="Timezone").grid(row=0, column=0, sticky="w")
+        ttk.Combobox(opts, textvariable=var_timezone, values=("local", "utc"), state="readonly", width=10).grid(row=0, column=1, sticky="w", padx=(8, 0))
+        ttk.Label(opts, text="Mode").grid(row=0, column=2, sticky="e")
+        ttk.Combobox(opts, textvariable=var_mode, values=("incremental", "overwrite"), state="readonly", width=12).grid(row=0, column=3, sticky="w", padx=(8, 0))
+
+        ttk.Checkbutton(frame, text="Use streaming", variable=var_streaming).grid(row=9, column=0, sticky="w", pady=(8, 0))
+        ttk.Checkbutton(frame, text="Export attachments", variable=var_attachments).grid(row=9, column=1, sticky="w", pady=(8, 0))
+
+        extra = ttk.Frame(frame)
+        extra.grid(row=10, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        extra.columnconfigure(1, weight=1)
+        extra.columnconfigure(3, weight=1)
+        ttk.Label(extra, text="Batch size").grid(row=0, column=0, sticky="w")
+        ttk.Entry(extra, textvariable=var_batch_size, width=8).grid(row=0, column=1, sticky="w", padx=(8, 12))
+        ttk.Label(extra, text="Since").grid(row=0, column=2, sticky="e")
+        ttk.Entry(extra, textvariable=var_since).grid(row=0, column=3, sticky="ew", padx=(8, 0))
+        ttk.Label(extra, text="Until").grid(row=1, column=2, sticky="e", pady=(8, 0))
+        ttk.Entry(extra, textvariable=var_until).grid(row=1, column=3, sticky="ew", padx=(8, 0), pady=(8, 0))
+
+        ttk.Label(frame, text="Folders (space-separated, outlook only)").grid(row=11, column=0, sticky="w", pady=(8, 0))
+        ttk.Entry(frame, textvariable=var_folders).grid(row=11, column=1, sticky="ew", padx=(8, 0), pady=(8, 0))
+
+        def _collect_args() -> tuple[Path, str, str, str, str]:
+            _ensure_windows()
+            exe_text = var_exe.get().strip()
+            if not exe_text:
+                raise ValueError("EXE path is required")
+            schedule_time = var_time.get().strip()
+            if schedule_time and not re.fullmatch(r"(?:[01]\\d|2[0-3]):[0-5]\\d", schedule_time):
+                raise ValueError("Schedule time must be HH:MM in 24-hour format")
+            output_dir = Path(var_output.get().strip())
+            if not str(output_dir).strip():
+                raise ValueError("Output path is required")
+            source_name = var_source.get().strip().lower()
+            input_path = Path(var_input.get().strip()) if var_input.get().strip() else None
+            timezone_mode = var_timezone.get().strip()
+            mode_value = var_mode.get().strip()
+            if mode_value not in ("incremental", "overwrite"):
+                raise ValueError("Export mode must be incremental or overwrite")
+            export_mode = cast(ExportMode, mode_value)
+            try:
+                batch_size = int(var_batch_size.get().strip() or "50")
+            except ValueError as exc:
+                raise ValueError("Batch size must be an integer") from exc
+            if batch_size <= 0:
+                raise ValueError("Batch size must be greater than 0")
+            folders = tuple(part for part in var_folders.get().split() if part) if source_name == "outlook" else None
+            args = self._build_automation_export_args(
+                output_dir=output_dir,
+                state_path=output_dir / "state" / "state.json",
+                index_path=output_dir / "state" / "attachment-index.json",
+                source_name=source_name,
+                input_path=input_path,
+                timezone_mode=timezone_mode,
+                export_mode=export_mode,
+                use_streaming=var_streaming.get(),
+                with_attachments=var_attachments.get(),
+                batch_size=batch_size,
+                since_text=var_since.get().strip(),
+                until_text=var_until.get().strip(),
+                folders=folders,
+            )
+            self._var_auto_exe.set(exe_text)
+            self._var_auto_startup_name.set(var_startup_name.get().strip() or "msg2md")
+            self._var_auto_task_name.set(var_task_name.get().strip() or "msg2md-daily")
+            self._var_auto_start_time.set(schedule_time)
+            return Path(exe_text), self._var_auto_startup_name.get(), self._var_auto_task_name.get(), schedule_time, args
+
+        def _enable_startup_from_dialog() -> None:
+            try:
+                exe_path, startup_name, _task_name, _time, args = _collect_args()
+                script_path = _windows_write_startup_cmd(app_name=startup_name, exe_path=exe_path, args=args)
+                message = f"Startup enabled: {script_path}"
+                self._status_bar.configure(text=message)
+                self._log(message)
+                messagebox.showinfo("Startup", message)
+            except ValueError as exc:
+                messagebox.showerror("Startup Error", str(exc))
+
+        def _disable_startup_from_dialog() -> None:
+            try:
+                _exe_path, startup_name, _task_name, _time, _args = _collect_args()
+                _windows_delete_startup_cmd(app_name=startup_name)
+                message = "Startup disabled"
+                self._status_bar.configure(text=message)
+                self._log(message)
+                messagebox.showinfo("Startup", message)
+            except ValueError as exc:
+                messagebox.showerror("Startup Error", str(exc))
+
+        def _enable_schedule_from_dialog() -> None:
+            try:
+                exe_path, _startup_name, task_name, schedule_time, args = _collect_args()
+                if not schedule_time:
+                    raise ValueError("Schedule time is required")
+                _windows_upsert_daily_task(task_name=task_name, exe_path=exe_path, start_time=schedule_time, args=args)
+                message = f"Schedule enabled: {task_name} at {schedule_time}"
+                self._status_bar.configure(text=message)
+                self._log(message)
+                messagebox.showinfo("Schedule", message)
+            except ValueError as exc:
+                messagebox.showerror("Schedule Error", str(exc))
+
+        def _disable_schedule_from_dialog() -> None:
+            try:
+                _exe_path, _startup_name, task_name, _time, _args = _collect_args()
+                _windows_delete_task(task_name=task_name)
+                message = "Schedule disabled"
+                self._status_bar.configure(text=message)
+                self._log(message)
+                messagebox.showinfo("Schedule", message)
+            except ValueError as exc:
+                messagebox.showerror("Schedule Error", str(exc))
+
+        buttons = ttk.Frame(frame)
+        buttons.grid(row=12, column=0, columnspan=2, sticky="ew", pady=(12, 0))
+        buttons.columnconfigure(0, weight=1)
+        buttons.columnconfigure(1, weight=1)
+        buttons.columnconfigure(2, weight=1)
+        buttons.columnconfigure(3, weight=1)
+        ttk.Button(buttons, text="Enable Startup", command=_enable_startup_from_dialog).grid(row=0, column=0, sticky="ew")
+        ttk.Button(buttons, text="Disable Startup", command=_disable_startup_from_dialog).grid(row=0, column=1, sticky="ew", padx=(8, 0))
+        ttk.Button(buttons, text="Enable Schedule", command=_enable_schedule_from_dialog).grid(row=0, column=2, sticky="ew", padx=(8, 0))
+        ttk.Button(buttons, text="Disable Schedule", command=_disable_schedule_from_dialog).grid(row=0, column=3, sticky="ew", padx=(8, 0))
 
     def _set_progress_mode(self, mode: str) -> None:
         if self._progress_mode == mode:
