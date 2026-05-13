@@ -30,6 +30,7 @@ def test_main_export_command(monkeypatch, capsys, tmp_path: Path):
         timezone_mode="local",
         with_attachments=False,
         export_mode="incremental",
+        include_subfolders=True,
     ):
         called["output_dir"] = output_dir
         called["state_path"] = state_path
@@ -41,6 +42,7 @@ def test_main_export_command(monkeypatch, capsys, tmp_path: Path):
         called["timezone_mode"] = timezone_mode
         called["with_attachments"] = with_attachments
         called["export_mode"] = export_mode
+        called["include_subfolders"] = include_subfolders
         return ExportStats(total=3, exported=2, skipped=1, files_written=1, attachments_downloaded=4)
 
     monkeypatch.setattr("main.export_all", _fake_export_all)
@@ -97,6 +99,7 @@ def test_main_export_command(monkeypatch, capsys, tmp_path: Path):
         timezone_mode="local",
         with_attachments=False,
         export_mode="incremental",
+        include_subfolders=True,
     ):
         called["output_dir"] = output_dir
         called["state_path"] = state_path
@@ -108,6 +111,7 @@ def test_main_export_command(monkeypatch, capsys, tmp_path: Path):
         called["timezone_mode"] = timezone_mode
         called["with_attachments"] = with_attachments
         called["export_mode"] = export_mode
+        called["include_subfolders"] = include_subfolders
         return ExportStats(total=3, exported=2, skipped=1, files_written=1, attachments_downloaded=4)
 
     monkeypatch.setattr("main.export_all", _fake_export_all)
@@ -439,6 +443,66 @@ def test_main_export_rejects_unmatched_folders(monkeypatch, tmp_path: Path):
     assert exc.value.code == 2
 
 
+def test_schedule_enable_writes_wrapper_script(monkeypatch, tmp_path: Path, capsys):
+    written = {}
+    called = {}
+
+    def _fake_write_task_cmd(*, task_name, exe_path, args=""):
+        written["task_name"] = task_name
+        written["exe_path"] = exe_path
+        written["args"] = args
+        return tmp_path / "msg2md-daily.cmd"
+
+    def _fake_run_schtasks(arguments):
+        called["arguments"] = arguments
+        return type("Result", (), {"returncode": 0, "stderr": "", "stdout": "ok"})()
+
+    monkeypatch.setattr("main._windows_write_task_cmd", _fake_write_task_cmd)
+    monkeypatch.setattr("main._run_schtasks", _fake_run_schtasks)
+    monkeypatch.setattr("main.os.name", "nt")
+
+    code = main(
+        [
+            "schedule",
+            "enable",
+            "--exe",
+            str(tmp_path / "msg2md.exe"),
+            "--time",
+            "16:00",
+            "--args",
+            "export --output C:/msg2md/md --state C:/msg2md/state/state.json --index C:/msg2md/state/attachment-index.json --streaming --batch-size 50",
+        ]
+    )
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "schedule_enabled=true" in out
+    assert written["task_name"] == "msg2md-daily"
+    assert "--streaming --batch-size 50" in written["args"]
+    assert called["arguments"][7] == str(tmp_path / "msg2md-daily.cmd")
+
+
+def test_schedule_disable_deletes_wrapper_script(monkeypatch, tmp_path: Path, capsys):
+    deleted = {}
+
+    def _fake_run_schtasks(arguments):
+        return type("Result", (), {"returncode": 0, "stderr": "", "stdout": "ok"})()
+
+    def _fake_delete_task_cmd(*, task_name):
+        deleted["task_name"] = task_name
+
+    monkeypatch.setattr("main._run_schtasks", _fake_run_schtasks)
+    monkeypatch.setattr("main._windows_delete_task_cmd", _fake_delete_task_cmd)
+    monkeypatch.setattr("main.os.name", "nt")
+
+    code = main(["schedule", "disable", "--task-name", "my-task"])
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "schedule_disabled=true" in out
+    assert deleted["task_name"] == "my-task"
+
+
 def test_main_fetch_attachments_command(monkeypatch, capsys, tmp_path: Path):
     called = {}
 
@@ -469,8 +533,8 @@ def test_main_fetch_attachments_command(monkeypatch, capsys, tmp_path: Path):
     out = capsys.readouterr().out
     assert code == 0
     assert "requested=2 downloaded=5" in out
-    assert called["output_dir"] == tmp_path / "files"
-    assert called["index_path"] == tmp_path / "attachment-index.json"
+    assert str(called["output_dir"]) == str(tmp_path / "files")
+    assert str(called["index_path"]) == str(tmp_path / "attachment-index.json")
     assert called["by"] == "message-id"
     assert called["value"] == "m1"
 

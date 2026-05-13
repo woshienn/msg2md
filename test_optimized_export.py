@@ -49,8 +49,8 @@ class _RecordingLocalOutlookClient(LocalOutlookClient):
         self._mails = tuple(mails)
         self.calls = []
 
-    def iter_all_mails(self, folders=None, newest_first=False):
-        self.calls.append({"folders": folders, "newest_first": newest_first})
+    def iter_all_mails(self, folders=None, newest_first=False, include_subfolders=True):
+        self.calls.append({"folders": folders, "newest_first": newest_first, "include_subfolders": include_subfolders})
         return iter(self._mails)
 
     def save_attachments(self, message_id, output_dir):
@@ -111,7 +111,7 @@ class TestStreamingExporter:
         )
 
         assert stats.total_exported == 3
-        assert source.calls == [{"folders": None, "newest_first": True}]
+        assert source.calls == [{"folders": None, "newest_first": True, "include_subfolders": True}]
 
     def test_supports_batch_size_50(self, tmp_path, make_mail):
         mails = tuple(make_mail(i, subject=f"Subject {i}") for i in range(120))

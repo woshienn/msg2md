@@ -74,6 +74,7 @@ class TestGuiLayout:
             since_ts=None,
             until_ts=None,
             folders=None,
+            include_subfolders=True,
             timezone_mode="local",
             with_attachments=False,
             export_mode="incremental",

@@ -67,6 +67,7 @@ class ExportWorker(threading.Thread):
         since_ts: int | None,
         until_ts: int | None,
         folders: Tuple[str, ...] | None,
+        include_subfolders: bool,
         timezone_mode: str,
         with_attachments: bool,
         export_mode: ExportMode,
@@ -84,6 +85,7 @@ class ExportWorker(threading.Thread):
         self._since_ts = since_ts
         self._until_ts = until_ts
         self._folders = folders
+        self._include_subfolders = include_subfolders
         self._timezone_mode = timezone_mode
         self._with_attachments = with_attachments
         self._export_mode = export_mode
@@ -138,6 +140,7 @@ class ExportWorker(threading.Thread):
                     timezone_mode=self._timezone_mode,
                     with_attachments=self._with_attachments,
                     export_mode=self._export_mode,
+                    include_subfolders=self._include_subfolders,
                     progress_callback=_on_progress,
                 )
             else:
@@ -152,6 +155,7 @@ class ExportWorker(threading.Thread):
                     timezone_mode=self._timezone_mode,
                     with_attachments=self._with_attachments,
                     export_mode=self._export_mode,
+                    include_subfolders=self._include_subfolders,
                     progress_callback=_on_progress,
                 )
                 stats = StreamingExportStats(

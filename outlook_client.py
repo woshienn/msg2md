@@ -51,6 +51,7 @@ class LocalOutlookClient:
         self,
         folders: Tuple[str, ...] | None = None,
         newest_first: bool = False,
+        include_subfolders: bool = True,
     ) -> Iterator[MailLike]:
         current_platform = (self._platform_name or platform.system()).lower()
         if current_platform != "windows":
@@ -67,7 +68,13 @@ class LocalOutlookClient:
 
         if selected is not None:
             has_match = any(
-                self._has_folder_match(root, selected=selected, parent_path="", root_names=root_names)
+                self._has_folder_match(
+                    root,
+                    selected=selected,
+                    parent_path="",
+                    root_names=root_names,
+                    include_subfolders=include_subfolders,
+                )
                 for root in root_folders
             )
             if not has_match:
@@ -80,6 +87,7 @@ class LocalOutlookClient:
                 parent_path="",
                 root_names=root_names,
                 newest_first=newest_first,
+                include_subfolders=include_subfolders,
             )
 
     def save_attachments(self, message_id: str, output_dir: Path) -> Tuple[SavedAttachment, ...]:
@@ -147,6 +155,7 @@ class LocalOutlookClient:
         current_path: str,
         selected: tuple[str, ...] | None,
         root_names: tuple[str, ...],
+        include_subfolders: bool,
     ) -> bool:
         if selected is None:
             return True
@@ -161,6 +170,17 @@ class LocalOutlookClient:
                 continue
 
             anchored = target_parts[0] in root_names
+            if anchored and len(current_parts) == len(target_parts):
+                if current_parts == target_parts:
+                    return True
+                continue
+
+            if not include_subfolders:
+                if len(current_parts) >= len(target_parts):
+                    if current_parts[-len(target_parts) :] == target_parts:
+                        return True
+                continue
+
             if anchored and len(current_parts) >= len(target_parts):
                 if current_parts[: len(target_parts)] == target_parts:
                     return True
@@ -179,16 +199,23 @@ class LocalOutlookClient:
         selected: tuple[str, ...],
         parent_path: str,
         root_names: tuple[str, ...],
+        include_subfolders: bool,
     ) -> bool:
         folder_name = str(getattr(folder, "Name", "") or "").strip()
         segment = self._normalize_folder_path(folder_name) if folder_name else ""
         current_path = "/".join(part for part in (parent_path, segment) if part)
 
-        if self._path_matches(current_path, selected, root_names):
+        if self._path_matches(current_path, selected, root_names, include_subfolders):
             return True
 
         return any(
-            self._has_folder_match(child, selected=selected, parent_path=current_path, root_names=root_names)
+            self._has_folder_match(
+                child,
+                selected=selected,
+                parent_path=current_path,
+                root_names=root_names,
+                include_subfolders=include_subfolders,
+            )
             for child in folder.Folders
         )
 
@@ -200,12 +227,13 @@ class LocalOutlookClient:
         parent_path: str,
         root_names: tuple[str, ...],
         newest_first: bool,
+        include_subfolders: bool,
     ) -> Iterator[MailLike]:
         folder_name = str(getattr(folder, "Name", "") or "").strip()
         segment = self._normalize_folder_path(folder_name) if folder_name else ""
         current_path = "/".join(part for part in (parent_path, segment) if part)
 
-        if self._path_matches(current_path, selected, root_names):
+        if self._path_matches(current_path, selected, root_names, include_subfolders):
             for item in self._iter_folder_items(folder, newest_first=newest_first):
                 try:
                     item_class = getattr(item, "Class", None)
@@ -225,14 +253,18 @@ class LocalOutlookClient:
                 if mail is not None:
                     yield mail
 
-        for child in folder.Folders:
-            yield from self._iter_folder_mails(
-                child,
-                selected=selected,
-                parent_path=current_path,
-                root_names=root_names,
-                newest_first=newest_first,
-            )
+        # Only recurse if we want subfolders,
+        # OR if we haven't found an exact match for this path yet
+        if include_subfolders or not self._path_matches(current_path, selected, root_names, True):
+            for child in folder.Folders:
+                yield from self._iter_folder_mails(
+                    child,
+                    selected=selected,
+                    parent_path=current_path,
+                    root_names=root_names,
+                    newest_first=newest_first,
+                    include_subfolders=include_subfolders,
+                )
 
     def _iter_folder_items(self, folder: Any, *, newest_first: bool = False) -> Iterator[Any]:
         try:

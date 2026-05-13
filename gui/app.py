@@ -223,6 +223,13 @@ class Msg2mdApp:
 
         self._text_folders = tk.Text(frame_folders, height=5, wrap="word")
         self._text_folders.pack(fill="both", expand=True)
+        self._var_include_subfolders = tk.BooleanVar(value=True)
+        self._check_include_subfolders = ttk.Checkbutton(
+            frame_folders,
+            text="Include subfolders",
+            variable=self._var_include_subfolders,
+        )
+        self._check_include_subfolders.pack(anchor="w", pady=(6, 0))
         self._hint_label(
             frame_folders,
             "Examples: Inbox, Sent Items, Archive/2025",
@@ -360,7 +367,9 @@ class Msg2mdApp:
             self._var_input.set("")
         self._entry_input.configure(state=enabled)
         self._btn_input_browse.configure(state=enabled)
-        self._text_folders.configure(state="normal" if source_name == "outlook" else "disabled")
+        outlook_enabled = "normal" if source_name == "outlook" else "disabled"
+        self._text_folders.configure(state=outlook_enabled)
+        self._check_include_subfolders.configure(state=outlook_enabled)
 
     def _log(self, message: str) -> None:
         timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -369,7 +378,9 @@ class Msg2mdApp:
         self._text_log.see("end")
         self._text_log.configure(state="disabled")
 
-    def _validate_inputs(self) -> tuple[Path, Path, Path, str, Path | None, int | None, int | None, tuple[str, ...] | None]:
+    def _validate_inputs(
+        self,
+    ) -> tuple[Path, Path, Path, str, Path | None, int | None, int | None, tuple[str, ...] | None, bool]:
         output_text = self._var_output.get().strip()
         if not output_text:
             raise ValueError("Output directory is required")
@@ -396,6 +407,7 @@ class Msg2mdApp:
             raise ValueError("Start date must be before or equal to end date")
 
         folders: tuple[str, ...] | None = None
+        include_subfolders = self._var_include_subfolders.get()
         if source_name == "outlook":
             folders_text = self._text_folders.get("1.0", "end").strip()
             if folders_text:
@@ -403,7 +415,7 @@ class Msg2mdApp:
                 if not folders:
                     folders = None
 
-        return output_dir, state_path, index_path, source_name, input_path, since_ts, until_ts, folders
+        return output_dir, state_path, index_path, source_name, input_path, since_ts, until_ts, folders, include_subfolders
 
     def _selected_export_mode(self) -> ExportMode:
         value = self._var_export_mode.get()
@@ -413,7 +425,7 @@ class Msg2mdApp:
 
     def _start_export(self) -> None:
         try:
-            output_dir, state_path, index_path, source_name, input_path, since_ts, until_ts, folders = self._validate_inputs()
+            output_dir, state_path, index_path, source_name, input_path, since_ts, until_ts, folders, include_subfolders = self._validate_inputs()
             export_mode = self._selected_export_mode()
         except ValueError as exc:
             messagebox.showerror("Validation Error", str(exc))
@@ -435,6 +447,7 @@ class Msg2mdApp:
             since_ts=since_ts,
             until_ts=until_ts,
             folders=folders,
+            include_subfolders=include_subfolders,
             timezone_mode=self._var_timezone.get(),
             with_attachments=self._var_with_attachments.get(),
             export_mode=export_mode,

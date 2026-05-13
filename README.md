@@ -83,20 +83,50 @@ python3 -m pytest -q
 
 ## Build EXE (Windows)
 
-Install PyInstaller:
+To build a standalone executable for Windows, it is recommended to use a virtual environment to keep the package size small.
+
+### 1. Set up a clean environment
 
 ```powershell
-python -m pip install pyinstaller
+# Create and activate venv
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+
+# Install required dependencies
+pip install --upgrade pip
+pip install pyinstaller pywin32 extract-msg
 ```
 
-Build single-file EXE:
+### 2. Build using Spec file (Recommended)
+
+If you have a `.spec` file in the `release_bundle` directory:
+
+```powershell
+pyinstaller release_bundle/msg2md-gui.spec
+```
+
+### 3. Build manually
+
+To build the GUI version from scratch:
+
+```powershell
+pyinstaller --onefile --windowed --name msg2md-gui gui_launcher.py
+```
+
+To build the CLI version:
 
 ```powershell
 pyinstaller --onefile --name msg2md main.py
 ```
 
 Output EXE path:
+- `dist\msg2md-gui.exe`
 - `dist\msg2md.exe`
+
+Notes:
+- Use `--windowed` (or `-w`) for the GUI to avoid a console window appearing.
+- Ensure all source files are in the `release_bundle` folder before running PyInstaller if your spec file points there.
+- The `dist/` folder will contain your final `.exe`.
 
 Export all mails to markdown using local Outlook:
 

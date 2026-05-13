@@ -25,7 +25,12 @@ logger = logging.getLogger(__name__)
 
 
 class MailSource(Protocol):
-    def iter_all_mails(self, folders: Tuple[str, ...] | None = None) -> Iterator[MailLike]: ...
+    def iter_all_mails(
+        self,
+        folders: Tuple[str, ...] | None = None,
+        newest_first: bool = False,
+        include_subfolders: bool = True,
+    ) -> Iterator[MailLike]: ...
 
 
 class AttachmentSource(Protocol):
@@ -56,7 +61,12 @@ class _StagedAttachment:
 class FakeMailSource:
     mails: Tuple[MailLike, ...]
 
-    def iter_all_mails(self, folders: Tuple[str, ...] | None = None) -> Iterator[MailLike]:
+    def iter_all_mails(
+        self,
+        folders: Tuple[str, ...] | None = None,
+        newest_first: bool = False,
+        include_subfolders: bool = True,
+    ) -> Iterator[MailLike]:
         return iter(self.mails)
 
 
@@ -391,6 +401,7 @@ def export_all(
     timezone_mode: str = "local",
     with_attachments: bool = False,
     export_mode: ExportMode = "incremental",
+    include_subfolders: bool = True,
     progress_callback: ExportProgress | None = None,
 ) -> ExportStats:
     if export_mode not in ("incremental", "overwrite"):
@@ -407,7 +418,7 @@ def export_all(
     pending_index_rows: list[tuple[str, str, str]] = []
     seen_message_ids: set[str] = set()
 
-    for mail in source.iter_all_mails(folders=folders):
+    for mail in source.iter_all_mails(folders=folders, include_subfolders=include_subfolders):
         total += 1
 
         if since_ts is not None and mail.sent_ts < since_ts:
@@ -557,6 +568,29 @@ def _windows_write_startup_cmd(*, app_name: str, exe_path: Path, args: str = "")
     return script_path
 
 
+def _windows_task_script_dir() -> Path:
+    local_appdata = os.environ.get("LOCALAPPDATA")
+    if not local_appdata:
+        raise ValueError("LOCALAPPDATA is not set")
+    return Path(local_appdata) / "msg2md"
+
+
+def _windows_write_task_cmd(*, task_name: str, exe_path: Path, args: str = "") -> Path:
+    script_dir = _windows_task_script_dir()
+    script_dir.mkdir(parents=True, exist_ok=True)
+    script_path = script_dir / f"{task_name}.cmd"
+    quoted_exe = f'"{str(exe_path)}"'
+    command_line = f"{quoted_exe} {args}".strip()
+    script_content = f"@echo off\r\nstart \"\" {command_line}\r\n"
+    _write_text_atomically(script_path, script_content)
+    return script_path
+
+
+def _windows_delete_task_cmd(*, task_name: str) -> None:
+    script_path = _windows_task_script_dir() / f"{task_name}.cmd"
+    script_path.unlink(missing_ok=True)
+
+
 def _windows_delete_startup_cmd(*, app_name: str) -> None:
     script_path = _windows_startup_folder() / f"{app_name}.cmd"
     script_path.unlink(missing_ok=True)
@@ -574,7 +608,7 @@ def _run_schtasks(arguments: tuple[str, ...]) -> subprocess.CompletedProcess[str
 
 
 def _windows_upsert_daily_task(*, task_name: str, exe_path: Path, start_time: str, args: str = "") -> None:
-    task_run = f'"{str(exe_path)}" {args}'.strip()
+    script_path = _windows_write_task_cmd(task_name=task_name, exe_path=exe_path, args=args)
     result = _run_schtasks(
         (
             "/Create",
@@ -584,7 +618,7 @@ def _windows_upsert_daily_task(*, task_name: str, exe_path: Path, start_time: st
             "/TN",
             task_name,
             "/TR",
-            task_run,
+            str(script_path),
             "/ST",
             start_time,
         )
@@ -599,6 +633,7 @@ def _windows_delete_task(*, task_name: str) -> None:
     if result.returncode != 0 and "cannot find" not in (result.stderr or "").lower():
         message = (result.stderr or result.stdout).strip() or "unknown schtasks error"
         raise ValueError(f"Failed to delete scheduled task: {message}")
+    _windows_delete_task_cmd(task_name=task_name)
 
 
 def fetch_attachments_on_demand(
@@ -637,6 +672,19 @@ def _build_parser() -> argparse.ArgumentParser:
         help="End date YYYY-MM-DD (23:59:59 in selected timezone, inclusive)",
     )
     export_parser.add_argument("--folders", nargs="+", required=False, help="Only export selected Outlook folders (name or path)")
+    export_parser.add_argument(
+        "--include-subfolders",
+        dest="include_subfolders",
+        action="store_true",
+        default=True,
+        help="Include child folders when Outlook folder filters are used (default)",
+    )
+    export_parser.add_argument(
+        "--no-include-subfolders",
+        dest="include_subfolders",
+        action="store_false",
+        help="Match only the exact selected Outlook folders",
+    )
     export_parser.add_argument("--source", choices=("outlook", "msg", "pst"), default="outlook")
     export_parser.add_argument("--input", required=False, type=Path, help="Input file or directory for msg/pst sources")
     export_parser.add_argument("--timezone", choices=("local", "utc"), default="local")
@@ -717,6 +765,7 @@ def main(argv: Iterable[str] | None = None) -> int:
                     timezone_mode=args.timezone,
                     with_attachments=args.with_attachments,
                     export_mode=args.export_mode,
+                    include_subfolders=args.include_subfolders,
                 )
                 print(
                     f"total={stats.total_mails} exported={stats.total_exported} skipped={stats.total_skipped} files={stats.total_files_written} attachments={stats.total_attachments_downloaded}"
@@ -733,6 +782,7 @@ def main(argv: Iterable[str] | None = None) -> int:
                 timezone_mode=args.timezone,
                 with_attachments=args.with_attachments,
                 export_mode=args.export_mode,
+                include_subfolders=args.include_subfolders,
             )
         except FolderSelectorError as exc:
             parser.error(str(exc))

@@ -83,6 +83,7 @@ class StreamingExporter:
         timezone_mode: str = "local",
         with_attachments: bool = False,
         export_mode: ExportMode = "incremental",
+        include_subfolders: bool = True,
         progress_callback: ExportProgress | None = None,
     ) -> StreamingExportStats:
         """Export emails in streaming batches with progress tracking.
@@ -113,6 +114,7 @@ class StreamingExporter:
                 until_ts,
                 folders,
                 export_mode,
+                include_subfolders,
             ),
             start=1,
         ):
@@ -143,6 +145,7 @@ class StreamingExporter:
                     timezone_mode=timezone_mode,
                     with_attachments=with_attachments,
                     export_mode=export_mode,
+                    include_subfolders=include_subfolders,
                     progress_callback=None,
                 )
                 total_exported += stats.exported
@@ -185,11 +188,12 @@ class StreamingExporter:
         until_ts: int | None,
         folders: Tuple[str, ...] | None,
         export_mode: ExportMode,
+        include_subfolders: bool,
     ) -> Iterator[List[MailLike]]:
         """Iterate through mails in batch-sized chunks."""
         current_batch: List[MailLike] = []
 
-        iter_kwargs = {"folders": folders}
+        iter_kwargs = {"folders": folders, "include_subfolders": include_subfolders}
         if isinstance(source, LocalOutlookClient):
             iter_kwargs["newest_first"] = True
 
@@ -223,6 +227,8 @@ class _BatchMailSource:
     def iter_all_mails(
         self,
         folders: Tuple[str, ...] | None = None,
+        newest_first: bool = False,
+        include_subfolders: bool = True,
     ) -> Iterator[MailLike]:
         return iter(self._mails)
 
