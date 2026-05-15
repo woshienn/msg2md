@@ -34,6 +34,7 @@ class TestGuiLayout:
             assert app._status_bar.master is root
             assert app._scroll_content.master is app._scroll_canvas
             assert app._var_export_mode.get() == "incremental"
+            assert str(app._btn_force_stop.cget("state")) == "disabled"
         finally:
             root.destroy()
 
@@ -207,11 +208,29 @@ class TestCompleteMessage:
             total_elapsed_seconds=1.0,
             failed_batches=(),
         )
-        msg = CompleteMessage(stats=stats, error=None)
+        msg = CompleteMessage(status="completed", stats=stats, error=None)
+        assert msg.status == "completed"
+        assert msg.stats == stats
+        assert msg.error is None
+
+    def test_complete_with_stopped_status(self):
+        stats = StreamingExportStats(
+            total_mails=3,
+            total_exported=2,
+            total_skipped=0,
+            total_files_written=1,
+            total_attachments_downloaded=0,
+            total_elapsed_seconds=0.5,
+            failed_batches=(),
+            stopped=True,
+        )
+        msg = CompleteMessage(status="stopped", stats=stats, error=None)
+        assert msg.status == "stopped"
         assert msg.stats == stats
         assert msg.error is None
 
     def test_complete_with_error(self):
-        msg = CompleteMessage(stats=None, error="Something failed")
+        msg = CompleteMessage(status="failed", stats=None, error="Something failed")
+        assert msg.status == "failed"
         assert msg.stats is None
         assert msg.error == "Something failed"

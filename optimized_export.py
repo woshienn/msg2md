@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Iterator, List, Protocol, Tuple
 
-from main import ExportMode, ExportStats, export_all
+from main import CancellationSignal, ExportMode, ExportStats, export_all
 from outlook_client import LocalOutlookClient, SavedAttachment
 from state_store import StateStore
 from subject_grouper import MailLike
@@ -51,6 +51,7 @@ class StreamingExportStats:
     total_attachments_downloaded: int
     total_elapsed_seconds: float
     failed_batches: Tuple[int, ...]
+    stopped: bool = False
 
 
 class StreamingExporter:
@@ -71,6 +72,10 @@ class StreamingExporter:
         """Signal the exporter to stop after current batch completes."""
         self._stop_event.set()
 
+    def force_stop(self) -> None:
+        """Signal the exporter to stop at the earliest safe checkpoint."""
+        self._stop_event.set()
+
     def export_streaming(
         self,
         output_dir: Path,
@@ -85,6 +90,7 @@ class StreamingExporter:
         export_mode: ExportMode = "incremental",
         include_subfolders: bool = True,
         progress_callback: ExportProgress | None = None,
+        cancel_requested: CancellationSignal | None = None,
     ) -> StreamingExportStats:
         """Export emails in streaming batches with progress tracking.
 
@@ -95,9 +101,12 @@ class StreamingExporter:
         import time
 
         store = StateStore(state_path)
+        if export_mode != "incremental":
+            raise ValueError("streaming export only supports incremental mode")
         output_dir.mkdir(parents=True, exist_ok=True)
 
         failed_batches: List[int] = []
+        stopped = False
 
         start_time = time.monotonic()
         total_mails = 0
@@ -118,8 +127,9 @@ class StreamingExporter:
             ),
             start=1,
         ):
-            if self._stop_event.is_set():
+            if self._stop_event.is_set() or (cancel_requested is not None and cancel_requested()):
                 logger.info("Stop requested, exiting after batch %d", batch_num - 1)
+                stopped = True
                 break
 
             batch_total = len(batch)
@@ -147,6 +157,7 @@ class StreamingExporter:
                     export_mode=export_mode,
                     include_subfolders=include_subfolders,
                     progress_callback=None,
+                    cancel_requested=cancel_requested,
                 )
                 total_exported += stats.exported
                 total_skipped += stats.skipped
@@ -165,7 +176,8 @@ class StreamingExporter:
                 logger.error("Batch %d failed: %s", batch_num, e)
                 failed_batches.append(batch_num)
 
-            if self._stop_event.is_set():
+            if self._stop_event.is_set() or (cancel_requested is not None and cancel_requested()):
+                stopped = True
                 break
 
         total_elapsed = time.monotonic() - start_time
@@ -178,6 +190,7 @@ class StreamingExporter:
             total_attachments_downloaded=total_attachments_downloaded,
             total_elapsed_seconds=total_elapsed,
             failed_batches=tuple(failed_batches),
+            stopped=stopped,
         )
 
     def _iter_batches(
