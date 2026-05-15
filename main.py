@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import tempfile
+import json
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -772,6 +773,36 @@ def _build_parser() -> argparse.ArgumentParser:
     export_parser.add_argument("--streaming", action="store_true", help="Use streaming export batches (Outlook source)")
     export_parser.add_argument("--batch-size", type=int, default=50, help="Streaming batch size")
 
+    worker_parser = sub.add_parser("export-worker", help="Run export as a supervised worker process")
+    worker_parser.add_argument("--output", required=True, type=Path)
+    worker_parser.add_argument("--state", required=True, type=Path)
+    worker_parser.add_argument("--index", required=True, type=Path)
+    worker_parser.add_argument("--source", choices=("outlook", "msg", "pst"), default="outlook")
+    worker_parser.add_argument("--input", required=False, type=Path, help="Input file or directory for msg/pst sources")
+    worker_parser.add_argument("--since-ts", required=False, type=int)
+    worker_parser.add_argument("--until-ts", required=False, type=int)
+    worker_parser.add_argument("--folders", nargs="+", required=False, help="Only export selected Outlook folders (name or path)")
+    worker_parser.add_argument(
+        "--include-subfolders",
+        dest="include_subfolders",
+        action="store_true",
+        default=True,
+    )
+    worker_parser.add_argument(
+        "--no-include-subfolders",
+        dest="include_subfolders",
+        action="store_false",
+    )
+    worker_parser.add_argument("--timezone", choices=("local", "utc"), default="local")
+    worker_parser.add_argument("--with-attachments", action="store_true")
+    worker_parser.add_argument(
+        "--export-mode",
+        choices=("incremental", "overwrite"),
+        default="incremental",
+    )
+    worker_parser.add_argument("--streaming", action="store_true")
+    worker_parser.add_argument("--batch-size", type=int, default=50)
+
     fetch_parser = sub.add_parser("fetch-attachments", help="Download attachments on demand")
     fetch_parser.add_argument("--output", required=True, type=Path)
     fetch_parser.add_argument("--index", required=True, type=Path)
@@ -806,9 +837,113 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _emit_worker_message(payload: dict[str, object]) -> None:
+    print(json.dumps(payload, ensure_ascii=False), flush=True)
+
+
+def _run_export_worker(args: argparse.Namespace) -> int:
+    try:
+        source = _build_source(args.source, args.input)
+    except ValueError as exc:
+        _emit_worker_message({"type": "complete", "status": "failed", "stats": None, "error": str(exc)})
+        return 1
+
+    def _on_progress(total: int, processed: int, current_subject: str, message: str) -> None:
+        _emit_worker_message(
+            {
+                "type": "progress",
+                "total": total,
+                "processed": processed,
+                "current_subject": current_subject,
+                "message": message,
+                "determinate": total > 0,
+            }
+        )
+
+    try:
+        folders = tuple(args.folders) if args.folders else None
+        if args.streaming:
+            if args.batch_size <= 0:
+                raise ValueError("--batch-size must be greater than 0")
+            from optimized_export import StreamingExporter
+
+            exporter = StreamingExporter(batch_size=args.batch_size)
+            stats = exporter.export_streaming(
+                output_dir=args.output,
+                state_path=args.state,
+                index_path=args.index,
+                source=source,
+                since_ts=args.since_ts,
+                until_ts=args.until_ts,
+                folders=folders,
+                timezone_mode=args.timezone,
+                with_attachments=args.with_attachments,
+                export_mode=args.export_mode,
+                include_subfolders=args.include_subfolders,
+                progress_callback=_on_progress,
+            )
+            _emit_worker_message(
+                {
+                    "type": "complete",
+                    "status": "stopped" if stats.stopped else "completed",
+                    "stats": {
+                        "total_mails": stats.total_mails,
+                        "total_exported": stats.total_exported,
+                        "total_skipped": stats.total_skipped,
+                        "total_files_written": stats.total_files_written,
+                        "total_attachments_downloaded": stats.total_attachments_downloaded,
+                        "total_elapsed_seconds": stats.total_elapsed_seconds,
+                        "failed_batches": list(stats.failed_batches),
+                        "stopped": stats.stopped,
+                    },
+                    "error": None,
+                }
+            )
+            return 0
+
+        result = export_all(
+            output_dir=args.output,
+            state_path=args.state,
+            index_path=args.index,
+            source=source,
+            since_ts=args.since_ts,
+            until_ts=args.until_ts,
+            folders=folders,
+            timezone_mode=args.timezone,
+            with_attachments=args.with_attachments,
+            export_mode=args.export_mode,
+            include_subfolders=args.include_subfolders,
+            progress_callback=_on_progress,
+        )
+        _emit_worker_message(
+            {
+                "type": "complete",
+                "status": "completed",
+                "stats": {
+                    "total_mails": result.total,
+                    "total_exported": result.exported,
+                    "total_skipped": result.skipped,
+                    "total_files_written": result.files_written,
+                    "total_attachments_downloaded": result.attachments_downloaded,
+                    "total_elapsed_seconds": 0.0,
+                    "failed_batches": [],
+                    "stopped": False,
+                },
+                "error": None,
+            }
+        )
+        return 0
+    except Exception as exc:
+        _emit_worker_message({"type": "complete", "status": "failed", "stats": None, "error": str(exc)})
+        return 1
+
+
 def main(argv: Iterable[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
+
+    if args.command == "export-worker":
+        return _run_export_worker(args)
 
     if args.command == "export":
         try:

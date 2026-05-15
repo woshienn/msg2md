@@ -375,6 +375,14 @@ class ExportProgress(Protocol):
     def __call__(self, total: int, processed: int, current_subject: str, message: str) -> None: ...
 
 
+class CancellationSignal(Protocol):
+    def __call__(self) -> bool: ...
+
+
+class StopRequested(Exception):
+    pass
+
+
 def _notify_progress(
     progress_callback: ExportProgress | None,
     total: int,
@@ -390,6 +398,48 @@ def _notify_progress(
         logger.exception("Progress callback failed")
 
 
+def _is_cancelled(cancel_requested: CancellationSignal | None) -> bool:
+    if cancel_requested is None:
+        return False
+    try:
+        return cancel_requested()
+    except Exception:
+        logger.exception("Cancellation callback failed")
+        return False
+
+
+def _raise_if_cancelled(cancel_requested: CancellationSignal | None) -> None:
+    if _is_cancelled(cancel_requested):
+        raise StopRequested
+
+
+def _iter_all_mails_compat(
+    source: MailSource,
+    folders: Tuple[str, ...] | None,
+    include_subfolders: bool,
+    newest_first: bool = False,
+) -> Iterator[MailLike]:
+    try:
+        return source.iter_all_mails(
+            folders=folders,
+            newest_first=newest_first,
+            include_subfolders=include_subfolders,
+        )
+    except TypeError as exc:
+        message = str(exc)
+        if "newest_first" not in message and "include_subfolders" not in message:
+            raise
+        try:
+            return source.iter_all_mails(
+                folders=folders,
+                include_subfolders=include_subfolders,
+            )
+        except TypeError as nested_exc:
+            if "include_subfolders" not in str(nested_exc):
+                raise
+            return source.iter_all_mails(folders=folders)
+
+
 def export_all(
     output_dir: Path,
     state_path: Path,
@@ -403,6 +453,7 @@ def export_all(
     export_mode: ExportMode = "incremental",
     include_subfolders: bool = True,
     progress_callback: ExportProgress | None = None,
+    cancel_requested: CancellationSignal | None = None,
 ) -> ExportStats:
     if export_mode not in ("incremental", "overwrite"):
         raise ValueError("export_mode must be incremental or overwrite")
@@ -418,7 +469,13 @@ def export_all(
     pending_index_rows: list[tuple[str, str, str]] = []
     seen_message_ids: set[str] = set()
 
-    for mail in source.iter_all_mails(folders=folders, include_subfolders=include_subfolders):
+    for mail in _iter_all_mails_compat(
+        source,
+        folders,
+        include_subfolders,
+        newest_first=isinstance(source, LocalOutlookClient),
+    ):
+        _raise_if_cancelled(cancel_requested)
         total += 1
 
         if since_ts is not None and mail.sent_ts < since_ts:
@@ -450,36 +507,53 @@ def export_all(
     attachment_source = source if with_attachments and hasattr(source, "save_attachments") else None
 
     total_groups = len(grouped)
-    for group_index, (key, mails) in enumerate(grouped.items(), start=1):
-        sorted_mails = tuple(sorted(mails, key=lambda m: m.sent_ts))
-        subject = normalize_subject(sorted_mails[0].subject)
-        subject_dir = output_dir / _safe_filename(key)
-        subject_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        for group_index, (key, mails) in enumerate(grouped.items(), start=1):
+            _raise_if_cancelled(cancel_requested)
+            sorted_mails = tuple(sorted(mails, key=lambda m: m.sent_ts))
+            subject = normalize_subject(sorted_mails[0].subject)
+            subject_dir = output_dir / _safe_filename(key)
+            subject_dir.mkdir(parents=True, exist_ok=True)
 
-        attachment_links: Dict[str, Tuple[AttachmentLink, ...]] = {}
-        staged_attachments: tuple[_StagedAttachment, ...] = ()
-        rendered_mails = _rendered_mail_range(sorted_mails, timezone_mode=timezone_mode)
-        export_filename = _date_range_md_filename(rendered_mails, timezone_mode=timezone_mode)
+            attachment_links: Dict[str, Tuple[AttachmentLink, ...]] = {}
+            staged_attachments: tuple[_StagedAttachment, ...] = ()
+            rendered_mails = _rendered_mail_range(sorted_mails, timezone_mode=timezone_mode)
+            export_filename = _date_range_md_filename(rendered_mails, timezone_mode=timezone_mode)
 
-        _notify_progress(
-            progress_callback,
-            total_groups,
-            group_index - 1,
-            subject,
-            f"Processing {subject} ({group_index}/{total_groups})",
-        )
+            _notify_progress(
+                progress_callback,
+                total_groups,
+                group_index - 1,
+                subject,
+                f"Processing {subject} ({group_index}/{total_groups})",
+            )
 
-        if with_attachments and attachment_source is not None:
-            with tempfile.TemporaryDirectory(dir=subject_dir, prefix=".attachments_tmp_") as staging_root:
-                staging_dir = Path(staging_root)
-                attachment_links, prepared_attachments, downloaded = _stage_attachment_links(
-                    sorted_mails,
-                    attachment_source=attachment_source,
-                    subject_dir=subject_dir,
-                    staging_dir=staging_dir,
-                )
-                attachments_downloaded += downloaded
+            if with_attachments and attachment_source is not None:
+                with tempfile.TemporaryDirectory(dir=subject_dir, prefix=".attachments_tmp_") as staging_root:
+                    staging_dir = Path(staging_root)
+                    attachment_links, prepared_attachments, downloaded = _stage_attachment_links(
+                        sorted_mails,
+                        attachment_source=attachment_source,
+                        subject_dir=subject_dir,
+                        staging_dir=staging_dir,
+                    )
+                    attachments_downloaded += downloaded
 
+                    payload = GroupedMail(group_key=key, subject=subject, mails=sorted_mails)
+                    content = render_group_markdown(
+                        payload,
+                        timezone_mode=timezone_mode,
+                        attachment_links_by_message_id=attachment_links,
+                    )
+                    file_path = subject_dir / export_filename
+                    committed_attachments = _commit_staged_attachments(prepared_attachments)
+                    try:
+                        _write_text_atomically(file_path, content)
+                    except Exception:
+                        _rollback_staged_attachments(committed_attachments)
+                        raise
+                    _finalize_staged_attachments(committed_attachments)
+            else:
                 payload = GroupedMail(group_key=key, subject=subject, mails=sorted_mails)
                 content = render_group_markdown(
                     payload,
@@ -487,26 +561,26 @@ def export_all(
                     attachment_links_by_message_id=attachment_links,
                 )
                 file_path = subject_dir / export_filename
-                committed_attachments = _commit_staged_attachments(prepared_attachments)
-                try:
-                    _write_text_atomically(file_path, content)
-                except Exception:
-                    _rollback_staged_attachments(committed_attachments)
-                    raise
-                _finalize_staged_attachments(committed_attachments)
-        else:
-            payload = GroupedMail(group_key=key, subject=subject, mails=sorted_mails)
-            content = render_group_markdown(
-                payload,
-                timezone_mode=timezone_mode,
-                attachment_links_by_message_id=attachment_links,
-            )
-            file_path = subject_dir / export_filename
-            _write_text_atomically(file_path, content)
+                _write_text_atomically(file_path, content)
 
-        for old_md in _existing_export_markdown_files(subject_dir, export_filename):
-            old_md.unlink()
-        files_written += 1
+            for old_md in _existing_export_markdown_files(subject_dir, export_filename):
+                old_md.unlink()
+            files_written += 1
+    except StopRequested:
+        _notify_progress(
+            progress_callback,
+            total_groups,
+            min(files_written, total_groups),
+            "",
+            f"Export stopped: {exported} mails, {files_written} files",
+        )
+        return ExportStats(
+            total=total,
+            exported=exported,
+            skipped=skipped,
+            files_written=files_written,
+            attachments_downloaded=attachments_downloaded,
+        )
 
     store.mark_processed_many(
         ((message_id, key) for message_id, key, _ in pending_index_rows),

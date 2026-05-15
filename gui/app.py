@@ -767,7 +767,7 @@ class Msg2mdApp:
             self._btn_stop.configure(state="disabled")
             self._btn_force_stop.configure(state="disabled")
             self._var_progress.set("Force stopping...")
-            self._log("Force stop requested, stopping at the earliest safe checkpoint...")
+            self._log("Force stop requested, terminating export immediately...")
 
     def _poll_progress(self) -> None:
         # Drain progress queue

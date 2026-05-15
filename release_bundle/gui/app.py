@@ -250,6 +250,14 @@ class Msg2mdApp:
         self._btn_start.grid(row=0, column=0, sticky="ew")
         self._btn_stop = ttk.Button(frame_actions, text="Stop", command=self._stop_export, state="disabled", width=18)
         self._btn_stop.grid(row=0, column=1, sticky="ew", padx=(10, 0))
+        self._btn_force_stop = ttk.Button(
+            frame_actions,
+            text="Force Stop",
+            command=self._force_stop_export,
+            state="disabled",
+            width=18,
+        )
+        self._btn_force_stop.grid(row=1, column=1, sticky="ew", padx=(10, 0), pady=(8, 0))
         ttk.Button(frame_actions, text="Automation...", command=self._open_automation_dialog, width=18).grid(
             row=1, column=0, sticky="ew", pady=(8, 0)
         )
@@ -433,6 +441,7 @@ class Msg2mdApp:
 
         self._btn_start.configure(state="disabled")
         self._btn_stop.configure(state="normal")
+        self._btn_force_stop.configure(state="normal")
         self._set_progress_mode("determinate")
         self._progress_bar["value"] = 0
         self._var_progress.set("Starting export...")
@@ -752,6 +761,14 @@ class Msg2mdApp:
             self._var_progress.set("Stopping...")
             self._log("Stop requested, waiting for current batch to complete...")
 
+    def _force_stop_export(self) -> None:
+        if self._worker is not None:
+            self._worker.force_stop()
+            self._btn_stop.configure(state="disabled")
+            self._btn_force_stop.configure(state="disabled")
+            self._var_progress.set("Force stopping...")
+            self._log("Force stop requested, stopping at the earliest safe checkpoint...")
+
     def _poll_progress(self) -> None:
         # Drain progress queue
         while True:
@@ -783,8 +800,9 @@ class Msg2mdApp:
     def _handle_completion(self, complete: CompleteMessage) -> None:
         self._btn_start.configure(state="normal")
         self._btn_stop.configure(state="disabled")
+        self._btn_force_stop.configure(state="disabled")
 
-        if complete.error is not None:
+        if complete.status == "failed" and complete.error is not None:
             self._set_progress_mode("determinate")
             self._var_progress.set("Export failed")
             self._status_bar.configure(text="Export failed")
@@ -794,7 +812,6 @@ class Msg2mdApp:
             self._set_progress_mode("determinate")
             stats = complete.stats
             summary = (
-                f"Export complete!\n\n"
                 f"Total mails: {stats.total_mails}\n"
                 f"Exported: {stats.total_exported}\n"
                 f"Skipped: {stats.total_skipped}\n"
@@ -805,11 +822,22 @@ class Msg2mdApp:
             if stats.failed_batches:
                 summary += f"\n\nWarning: {len(stats.failed_batches)} batch(es) failed"
 
-            self._var_progress.set("Export complete")
-            self._status_bar.configure(text="Export complete")
-            self._log(summary.replace("\n", " "))
-            self._progress_bar["value"] = 100
-            messagebox.showinfo("Export Complete", summary)
+            if complete.status == "force_stopped":
+                self._var_progress.set("Export force-stopped")
+                self._status_bar.configure(text="Export force-stopped")
+                self._log(f"Export force-stopped {summary.replace(chr(10), ' ')}")
+                messagebox.showwarning("Export Force-Stopped", summary)
+            elif complete.status == "stopped":
+                self._var_progress.set("Export stopped")
+                self._status_bar.configure(text="Export stopped")
+                self._log(f"Export stopped {summary.replace(chr(10), ' ')}")
+                messagebox.showinfo("Export Stopped", summary)
+            else:
+                self._var_progress.set("Export complete")
+                self._status_bar.configure(text="Export complete")
+                self._log(f"Export complete {summary.replace(chr(10), ' ')}")
+                self._progress_bar["value"] = 100
+                messagebox.showinfo("Export Complete", summary)
         else:
             self._set_progress_mode("determinate")
             self._var_progress.set("Export stopped")

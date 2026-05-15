@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Tuple
 
-from main import ExportMode, ExportProgress, _build_source, export_all
+from main import ExportMode, ExportProgress, StopRequested, _build_source, export_all
 from optimized_export import StreamingExporter, StreamingExportStats
 from outlook_client import FolderSelectorError
 
@@ -32,6 +32,7 @@ class ProgressMessage:
 
 @dataclass(frozen=True)
 class CompleteMessage:
+    status: str
     stats: StreamingExportStats | None
     error: str | None
 
@@ -95,16 +96,27 @@ class ExportWorker(threading.Thread):
         self._complete_queue = complete_queue
         self._exporter = StreamingExporter(batch_size=batch_size)
         self._stopped = threading.Event()
+        self._force_stopped = threading.Event()
 
     def stop(self) -> None:
         """Request the worker to stop after current batch."""
         self._stopped.set()
         self._exporter.stop()
 
+    def force_stop(self) -> None:
+        """Request the worker to stop at the earliest safe checkpoint."""
+        self._force_stopped.set()
+        self._stopped.set()
+        self._exporter.force_stop()
+
     def run(self) -> None:
         """Execute the export operation."""
         stats: StreamingExportStats | None = None
         error: str | None = None
+        status = "completed"
+
+        def _cancel_requested() -> bool:
+            return self._stopped.is_set()
 
         def _on_progress(
             total: int,
@@ -124,7 +136,7 @@ class ExportWorker(threading.Thread):
                         )
                     )
                 except queue.Full:
-                    pass
+                    logger.warning("Progress queue full; dropping progress update")
 
         try:
             source = _build_source(self._source_name, self._input_path)
@@ -142,7 +154,10 @@ class ExportWorker(threading.Thread):
                     export_mode=self._export_mode,
                     include_subfolders=self._include_subfolders,
                     progress_callback=_on_progress,
+                    cancel_requested=_cancel_requested,
                 )
+                if stats.stopped:
+                    status = "force_stopped" if self._force_stopped.is_set() else "stopped"
             else:
                 result = export_all(
                     output_dir=self._output_dir,
@@ -157,7 +172,12 @@ class ExportWorker(threading.Thread):
                     export_mode=self._export_mode,
                     include_subfolders=self._include_subfolders,
                     progress_callback=_on_progress,
+                    cancel_requested=_cancel_requested,
                 )
+                if self._force_stopped.is_set():
+                    status = "force_stopped"
+                elif self._stopped.is_set():
+                    status = "stopped"
                 stats = StreamingExportStats(
                     total_mails=result.total,
                     total_exported=result.exported,
@@ -166,18 +186,34 @@ class ExportWorker(threading.Thread):
                     total_attachments_downloaded=result.attachments_downloaded,
                     total_elapsed_seconds=0.0,
                     failed_batches=(),
+                    stopped=status != "completed",
                 )
+        except StopRequested:
+            status = "force_stopped" if self._force_stopped.is_set() else "stopped"
+            stats = StreamingExportStats(
+                total_mails=0,
+                total_exported=0,
+                total_skipped=0,
+                total_files_written=0,
+                total_attachments_downloaded=0,
+                total_elapsed_seconds=0.0,
+                failed_batches=(),
+                stopped=True,
+            )
         except FolderSelectorError as exc:
+            status = "failed"
             error = f"Folder error: {exc}"
         except RuntimeError as exc:
+            status = "failed"
             error = f"Outlook error: {exc}"
         except Exception as exc:
+            status = "failed"
             logger.exception("Export failed")
             error = f"Export failed: {exc}\n{traceback.format_exc()}"
 
         try:
             self._complete_queue.put_nowait(
-                CompleteMessage(stats=stats, error=error)
+                CompleteMessage(status=status, stats=stats, error=error)
             )
         except queue.Full:
             pass

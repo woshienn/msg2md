@@ -1,3 +1,4 @@
+import json
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -250,6 +251,45 @@ def test_main_export_streaming_overwrite_command(monkeypatch, capsys, tmp_path: 
     assert "total=5 exported=4 skipped=1 files=2 attachments=0" in out
     assert called["batch_size"] == 50
     assert called["export_mode"] == "overwrite"
+
+
+def test_main_export_worker_emits_progress_and_completion(monkeypatch, capsys, tmp_path: Path):
+    class _FakeSource:
+        pass
+
+    def _fake_build_source(source_name, input_path):
+        assert source_name == "outlook"
+        assert input_path is None
+        return _FakeSource()
+
+    def _fake_export_all(**kwargs):
+        kwargs["progress_callback"](5, 2, "Topic", "Working")
+        return ExportStats(total=5, exported=3, skipped=2, files_written=1, attachments_downloaded=4)
+
+    monkeypatch.setattr("main._build_source", _fake_build_source)
+    monkeypatch.setattr("main.export_all", _fake_export_all)
+
+    code = main(
+        [
+            "export-worker",
+            "--output",
+            str(tmp_path / "out"),
+            "--state",
+            str(tmp_path / "state.json"),
+            "--index",
+            str(tmp_path / "attachment-index.json"),
+            "--source",
+            "outlook",
+        ]
+    )
+
+    lines = [json.loads(line) for line in capsys.readouterr().out.strip().splitlines()]
+    assert code == 0
+    assert lines[0]["type"] == "progress"
+    assert lines[0]["message"] == "Working"
+    assert lines[1]["type"] == "complete"
+    assert lines[1]["status"] == "completed"
+    assert lines[1]["stats"]["total_exported"] == 3
 
 
     called = {}
