@@ -907,7 +907,7 @@ def test_render_group_markdown_strips_on_wrote_pattern():
     assert "prior note" in content
 
 
-def test_render_group_markdown_strips_quoted_history_in_html_converted_body():
+def test_render_group_markdown_splits_quoted_history_in_html_converted_body():
     group = GroupedMail(
         group_key="topic__part1",
         subject="Topic",
@@ -934,8 +934,10 @@ def test_render_group_markdown_strips_quoted_history_in_html_converted_body():
 
     assert "New summary" in content
     assert "Action item complete" in content
-    assert "> From:" in content
-    assert "> Sent:" in content
+    assert "- Mail count: 2" in content
+    assert "## Mail 2" in content
+    assert "- Message-ID: 1#history-1" in content
+    assert "- From: old@example.com" in content
 
 
 def test_render_group_markdown_strips_outlook_html_reply_separator():

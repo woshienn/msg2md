@@ -44,16 +44,16 @@ def _format_ts(ts: int, *, timezone_mode: str) -> str:
 
 
 _ORIGINAL_MESSAGE_LINE_RE = re.compile(
-    r"^-{2,}\s*(original message|原始邮件)\s*-{2,}$", re.IGNORECASE
+    r"^(?:\d+\s+)?-{2,}\s*(original message|原始邮件)\s*-{2,}.*$", re.IGNORECASE
 )
 _ON_WROTE_RE = re.compile(r"^(on\s+.+\s+wrote:|在\s*.+\s*写道[:：])\s*$", re.IGNORECASE)
 _REPLY_HEADER_FIELD_RE = re.compile(
-    r"^(from|sent|to|cc|subject|date|importance|发件人|发送时间|收件人|抄送|主题|日期|重要性)\s*[:：]\s*",
+    r"^(?:\d+\s+)?(from|sent|to|cc|subject|date|importance|发件人|发送时间|收件人|抄送|主题|日期|重要性)\s*[:：]\s*",
     re.IGNORECASE,
 )
-_REPLY_DATE_FIELD_RE = re.compile(r"^(sent|date|发送时间|日期)\s*[:：]\s*", re.IGNORECASE)
-_MESSAGE_ID_LINE_RE = re.compile(r"^\s*message-id\s*[:：]\s*<?([^>\s]+)>?\s*$", re.IGNORECASE)
-_LOOSE_HISTORY_START_RE = re.compile(r"^(from|importance|收件人|重要性)\s*[:：]\s*", re.IGNORECASE)
+_REPLY_DATE_FIELD_RE = re.compile(r"^(?:\d+\s+)?(sent|date|发送时间|日期)\s*[:：]\s*", re.IGNORECASE)
+_MESSAGE_ID_LINE_RE = re.compile(r"^\s*(?:\d+\s+)?message-id\s*[:：]\s*<?([^>\s]+)>?\s*$", re.IGNORECASE)
+_LOOSE_HISTORY_START_RE = re.compile(r"^(?:\d+\s+)?(from|importance|收件人|重要性)\s*[:：]\s*", re.IGNORECASE)
 _MIN_NON_EMPTY_LINES_FOR_TRIM = 1
 _MIN_REMAINING_NON_EMPTY_LINES = 1
 
@@ -245,11 +245,16 @@ def _strip_quote_marker(line: str) -> str:
 
 
 def _is_reply_header_line(line: str) -> bool:
-    return bool(_REPLY_HEADER_FIELD_RE.match(_strip_quote_marker(line).strip()))
+    stripped = _strip_quote_marker(line).strip()
+    if _REPLY_HEADER_FIELD_RE.match(stripped):
+        return True
+    # Do NOT recursively call continuation here without context, it causes issues
+    return False
 
 
 def _is_reply_date_line(line: str) -> bool:
-    return bool(_REPLY_DATE_FIELD_RE.match(_strip_quote_marker(line).strip()))
+    stripped = _strip_quote_marker(line).strip()
+    return bool(_REPLY_DATE_FIELD_RE.match(stripped))
 
 
 def _normalize_message_id(message_id: str) -> str:
@@ -264,7 +269,20 @@ def _embedded_message_id_from_line(line: str) -> str | None:
 
 
 def _is_loose_history_start_line(line: str) -> bool:
-    return bool(_LOOSE_HISTORY_START_RE.match(_strip_quote_marker(line).strip()))
+    stripped = _strip_quote_marker(line).strip()
+    if not stripped:
+        return False
+    if _LOOSE_HISTORY_START_RE.match(stripped):
+        return True
+    # Relaxed: if it has leading numbers and matches a field
+    if re.match(r"^\d+\s+", stripped):
+        after_num = re.sub(r"^\d+\s+", "", stripped)
+        if _LOOSE_HISTORY_START_RE.match(after_num):
+            return True
+        # ALSO check if it matches ANY header field if it has numbers
+        if _REPLY_HEADER_FIELD_RE.match(after_num):
+            return True
+    return False
 
 
 def _has_loose_history_context(lines: list[str], idx: int, line: str) -> bool:
@@ -272,6 +290,26 @@ def _has_loose_history_context(lines: list[str], idx: int, line: str) -> bool:
         return True
     if idx == 0:
         return False
+    # If it has leading numbers, we treat it as history context
+    # if it's followed by another header field
+    stripped = line.strip()
+    if re.match(r"^\d+\s+", stripped):
+        # Check if the part after numbers is a header field
+        after_num = re.sub(r"^\d+\s+", "", stripped)
+        if _REPLY_HEADER_FIELD_RE.match(after_num):
+             return True
+
+    # Check next line too
+    if idx + 1 < len(lines):
+        next_line = lines[idx+1].strip()
+        # Also check next line with numbers removed
+        next_stripped = _strip_quote_marker(next_line).strip()
+        if re.match(r"^\d+\s+", next_stripped):
+             next_stripped = re.sub(r"^\d+\s+", "", next_stripped)
+
+        if _is_reply_header_line(next_stripped) or _is_reply_date_line(next_stripped) or _REPLY_HEADER_FIELD_RE.match(next_stripped):
+            return True
+
     return not lines[idx - 1].strip()
 
 
@@ -291,33 +329,61 @@ def _has_embedded_message_id_context(lines: list[str], idx: int, line: str) -> b
 
 
 def _reply_header_block_start(lines: list[str]) -> int | None:
-    for idx, line in enumerate(lines):
-        if not _is_reply_header_line(line):
-            continue
-
+    for idx in range(len(lines)):
         matched = 0
         has_date_field = False
         has_sender_field = False
         has_recipient_or_subject = False
 
-        for probe in lines[idx : idx + 8]:
+        # If line starts with numbers, we'll be more aggressive
+        line_content = _strip_quote_marker(lines[idx]).strip()
+        line_has_numbers = bool(re.match(r"^\d+\s+", line_content))
+
+        for probe_idx in range(idx, min(idx + 10, len(lines))):
+            probe = lines[probe_idx]
             probe_stripped = probe.strip()
             if not probe_stripped:
-                break
-            if not _is_reply_header_line(probe):
+                if matched > 0:
+                     continue
                 break
 
-            matched += 1
             probe_content = _strip_quote_marker(probe).strip()
-            if _is_reply_date_line(probe):
+            is_header = False
+
+            if _MESSAGE_ID_LINE_RE.match(probe_content):
+                is_header = True
+            elif _REPLY_DATE_FIELD_RE.match(probe_content):
+                is_header = True
                 has_date_field = True
-            if re.match(r"^(from|发件人)\s*[:：]\s*", probe_content, re.IGNORECASE):
-                has_sender_field = True
-            if re.match(r"^(to|subject|收件人|主题)\s*[:：]\s*", probe_content, re.IGNORECASE):
-                has_recipient_or_subject = True
+            else:
+                header_match = re.match(r"^(?:\d+\s+)?(from|to|cc|subject|importance|发件人|收件人|抄送|主题|日期|重要性)\s*[:：]\s*(.*)$", probe_content, re.IGNORECASE)
+                if header_match:
+                    is_header = True
+                    field = header_match.group(1).lower()
+                    if field in ("from", "发件人"):
+                        has_sender_field = True
+                    elif field in ("to", "subject", "收件人", "主题"):
+                        has_recipient_or_subject = True
+                # RELAXED: also check if it matches loose fields directly
+                elif _LOOSE_HISTORY_START_RE.match(probe_content):
+                     is_header = True
+
+            if is_header:
+                matched += 1
+            else:
+                if matched > 0:
+                    previous_line = lines[probe_idx - 1]
+                    if _is_header_continuation_line(probe, previous_line):
+                         continue
+                break
 
         if matched >= 2 and has_sender_field and (has_date_field or has_recipient_or_subject):
             return idx
+
+        # LOOSE FALLBACK for numbered lines: if first line is FROM, and we found ANY other header
+        if matched >= 2 and line_has_numbers:
+             if re.match(r"^\d+\s+(from|发件人)", line_content, re.IGNORECASE):
+                 return idx
 
     return None
 
@@ -341,7 +407,11 @@ def _find_reply_history_start(lines: list[str], existing_message_ids: set[str]) 
         if header_block is not None and idx == header_block:
             return idx
         if _is_loose_history_start_line(line) and _has_loose_history_context(lines, idx, line):
-            return idx
+            # Check if this loose history line is part of a larger block.
+            # If it is, we prefer the block start which we already handled above.
+            # If it's just a single line, we only return it if no block was found.
+            if header_block is None or idx < header_block:
+                return idx
 
     return None
 
@@ -470,7 +540,7 @@ def _trim_reply_history_lines(body: str, other_message_ids: set[str], other_bodi
 
 def _extract_reply_date_value(line: str) -> str | None:
     stripped = _strip_quote_marker(line).strip()
-    matched = re.match(r"^(sent|date|发送时间|日期)\s*[:：]\s*(.*)$", stripped, re.IGNORECASE)
+    matched = re.match(r"^(?:\d+\s+)?(sent|date|发送时间|日期)\s*[:：]\s*(.*)$", stripped, re.IGNORECASE)
     if not matched:
         return None
     value = matched.group(2).strip()
@@ -492,7 +562,7 @@ def _parse_embedded_sent_ts(value: str, *, timezone_mode: str) -> int | None:
 def _parse_embedded_header(line: str) -> tuple[str, str] | None:
     stripped = _strip_quote_marker(line).strip()
     matched = re.match(
-        r"^(from|to|cc|subject|importance|发件人|收件人|抄送|主题|重要性)\s*[:：]\s*(.*)$",
+        r"^(?:\d+\s+)?(from|to|cc|subject|importance|发件人|收件人|抄送|主题|重要性)\s*[:：]\s*(.*)$",
         stripped,
         re.IGNORECASE,
     )
@@ -694,7 +764,10 @@ def _has_embedded_strong_split_headers(segment_lines: list[str]) -> bool:
 
 def _has_embedded_loose_split_headers(segment_lines: list[str]) -> bool:
     normalized = [_strip_quote_marker(line).strip() for line in segment_lines]
-    has_from = any(re.match(r"^(from|发件人)\s*[:：]\s*", line, re.IGNORECASE) for line in normalized)
+    has_from = any(
+        re.match(r"^(?:\d+\s+)?(from|发件人)\s*[:：]\s*", line, re.IGNORECASE)
+        for line in normalized
+    )
     has_message_id = any(_embedded_message_id_from_line(line) for line in segment_lines)
     return has_message_id or has_from
 
@@ -710,15 +783,23 @@ def _is_header_continuation_line(line: str, previous_line: str) -> bool:
     if _is_reply_date_line(line):
         return False
 
-    previous_is_date = _is_reply_date_line(previous_line)
-    previous_header = _parse_embedded_header(previous_line)
-    if previous_header is None and not previous_is_date:
+    # If it looks like a wrapped line (starts with whitespace)
+    if line.startswith(" ") or line.startswith("\t"):
+        return True
+
+    if previous_line:
+        previous_is_date = _is_reply_date_line(previous_line)
+        if previous_is_date:
+            # Date continuation
+            return bool(re.match(r"^[\s\d:.,/\-年月日APMapm]+$", stripped))
+
+    # Pattern for loose headers that might have leading numbers
+    # We MUST check against the field regexes directly to be safe
+    # If the line (even with leading numbers) matches a header field, it is NOT a continuation
+    if _REPLY_HEADER_FIELD_RE.match(stripped):
         return False
 
-    if previous_is_date:
-        return bool(re.match(r"^[\s\d:.,/\-年月日APMapm]+$", stripped))
-
-    return not re.match(r"^[A-Za-z一-鿿][\w一-鿿\s-]*\s*[:：]", stripped)
+    return False
 
 
 def _split_embedded_mail_segments(
@@ -732,22 +813,60 @@ def _split_embedded_mail_segments(
         return _single_mail_segment(mail, "")
 
     lines = resolved_body.splitlines()
+    has_explicit_separator = any(_ORIGINAL_MESSAGE_LINE_RE.match(line.strip()) for line in lines)
     raw_segments: list[list[str]] = []
     current: list[str] = []
 
-    for line in lines:
-        if _ORIGINAL_MESSAGE_LINE_RE.match(line.strip()):
+    for line_idx, line in enumerate(lines):
+        stripped = line.strip()
+        if _ORIGINAL_MESSAGE_LINE_RE.match(stripped):
             if _non_empty_line_count(current) > 0:
                 raw_segments.append(current)
             current = []
+            separator_match = re.match(r"^(?:\d+\s+)?-{2,}\s*(?:original message|原始邮件)\s*-{2,}\s*(.*)$", stripped, re.IGNORECASE)
+            remaining = separator_match.group(1).strip() if separator_match else ""
+            if remaining:
+                current.append(remaining)
             continue
+
+        # If no separator, check if it's a strong header block starting at this line
+        if not has_explicit_separator and line_idx > 0 and not line.lstrip().startswith(">"):
+            block_idx = _reply_header_block_start(lines[line_idx:])
+            # RELAXED: also check for loose history start if it has context
+            is_loose = _is_loose_history_start_line(line)
+            has_context = _has_loose_history_context(lines, line_idx, line)
+            if block_idx == 0 or (is_loose and has_context):
+                if _non_empty_line_count(current) > 0:
+                    raw_segments.append(current)
+                    current = []
+                elif raw_segments and block_idx == 0:
+                    # If we just started a segment but found another block immediately,
+                    # it might be multiple headers.
+                    pass
+
         current.append(line)
 
     if _non_empty_line_count(current) > 0:
         raw_segments.append(current)
 
-    if len(raw_segments) <= 1:
-        return _single_mail_segment(mail, resolved_body)
+    if len(raw_segments) <= 1 and not has_explicit_separator:
+        # Fallback: try splitting by the first reply header block if no separator was found
+        # IMPORTANT: search full lines, not lines[idx:]
+        header_idx = _reply_header_block_start(lines)
+        if header_idx is None:
+            # Try loose history start if it has context
+            for idx, line in enumerate(lines):
+                if _is_loose_history_start_line(line) and _has_loose_history_context(lines, idx, line):
+                    header_idx = idx
+                    break
+
+        if header_idx is not None and header_idx > 0:
+            if _non_empty_line_count(lines[:header_idx]) > 0:
+                raw_segments = [lines[:header_idx], lines[header_idx:]]
+            else:
+                return _single_mail_segment(mail, resolved_body)
+        else:
+            return _single_mail_segment(mail, resolved_body)
 
     historical_segments = raw_segments[1:]
     split_is_strong = all(
@@ -786,26 +905,35 @@ def _split_embedded_mail_segments(
         saw_header = False
         pending_date_parts: list[str] = []
 
-        for body_start, line in enumerate(segment_lines):
+        # Find where the actual body starts after the embedded headers
+        for probe_idx, line in enumerate(segment_lines):
             stripped = _strip_quote_marker(line).strip()
             if not stripped:
                 if saw_header:
-                    next_header_idx = body_start + 1
-                    while next_header_idx < len(segment_lines) and not _strip_quote_marker(segment_lines[next_header_idx]).strip():
-                        next_header_idx += 1
-                    if next_header_idx < len(segment_lines):
-                        next_line = segment_lines[next_header_idx]
-                        if (
-                            _embedded_message_id_from_line(next_line)
-                            or _parse_embedded_header(next_line) is not None
-                            or _is_reply_date_line(next_line)
-                        ):
-                            continue
-                    body_start += 1
+                    # A blank line can appear inside header blocks (especially after date lines).
+                    # Keep scanning if the next non-empty line is still a header-like line.
+                    next_non_empty = probe_idx + 1
+                    while next_non_empty < len(segment_lines) and not segment_lines[next_non_empty].strip():
+                        next_non_empty += 1
+
+                    if next_non_empty >= len(segment_lines):
+                        body_start = next_non_empty
+                        break
+
+                    next_line = segment_lines[next_non_empty]
+                    if (
+                        _embedded_message_id_from_line(next_line)
+                        or _parse_embedded_header(next_line) is not None
+                        or _extract_reply_date_value(next_line) is not None
+                        or _is_loose_history_start_line(next_line)
+                    ):
+                        continue
+
+                    body_start = next_non_empty
                     break
                 continue
 
-            previous_line = segment_lines[body_start - 1] if body_start > 0 else ""
+            previous_line = segment_lines[probe_idx - 1] if probe_idx > 0 else ""
             if saw_header and _is_header_continuation_line(line, previous_line):
                 if pending_date_parts:
                     pending_date_parts.append(stripped)
@@ -844,7 +972,16 @@ def _split_embedded_mail_segments(
                 continue
 
             if saw_header:
+                body_start = probe_idx
                 break
+
+            # If we haven't seen a header yet and this isn't a header, it's the body
+            if not _is_reply_header_line(line) and not _embedded_message_id_from_line(line) and not _is_loose_history_start_line(line):
+                body_start = probe_idx
+                break
+
+        if saw_header and body_start == 0:
+            body_start = len(segment_lines)
 
         if pending_date_parts:
             parsed_sent_ts = _parse_embedded_sent_ts(" ".join(pending_date_parts), timezone_mode=timezone_mode)
@@ -966,7 +1103,8 @@ def render_group_markdown(
     sorted_mails = tuple(sorted(group.mails, key=lambda m: m.sent_ts, reverse=True))
     if len(sorted_mails) == 1:
         only_mail = sorted_mails[0]
-        only_links = attachment_links_by_message_id.get(only_mail.message_id, ()) if attachment_links_by_message_id else ()
+        only_links = (attachment_links_by_message_id.get(only_mail.message_id, ())
+                     if attachment_links_by_message_id else ())
         expanded = _split_embedded_mail_segments(
             only_mail,
             chosen_body=_choose_body(only_mail, only_links),
