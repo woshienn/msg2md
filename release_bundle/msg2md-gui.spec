@@ -1,15 +1,27 @@
 # -*- mode: python ; coding: utf-8 -*-
 
+from PyInstaller.utils.hooks import collect_all
+
 block_cipher = None
+
+tkcalendar_datas, tkcalendar_binaries, tkcalendar_hiddenimports = collect_all('tkcalendar')
+
+hiddenimports = [
+    *tkcalendar_hiddenimports,
+    'babel',
+    'babel.core',
+    'babel.dates',
+    'babel.localedata',
+    'babel.numbers',
+    'win32timezone',
+]
 
 a = Analysis(
     ['gui_launcher.py'],
     pathex=['.'],
-    binaries=[],
-    datas=[],
-    hiddenimports=[
-        'win32timezone',
-    ],
+    binaries=tkcalendar_binaries,
+    datas=tkcalendar_datas,
+    hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

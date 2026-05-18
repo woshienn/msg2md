@@ -89,14 +89,23 @@ Install PyInstaller:
 python -m pip install pyinstaller
 ```
 
-Build single-file EXE:
+Build the single GUI executable with one click:
 
-```powershell
-pyinstaller --onefile --name msg2md main.py
+```bat
+release_bundle\build_all.bat
 ```
 
-Output EXE path:
-- `dist\msg2md.exe`
+This produces:
+- `release_bundle\dist\msg2md-gui.exe` — the single packaged GUI executable
+
+The packaged GUI now runs export work inside the same EXE. There is no separate `msg2md.exe` worker to ship beside it, so distributing `msg2md-gui.exe` by itself is the intended layout.
+
+Build the GUI executable manually:
+
+```powershell
+python -m PyInstaller --noconfirm release_bundle\msg2md-gui.spec
+```
+
 
 Export all mails to markdown using local Outlook:
 
@@ -247,20 +256,20 @@ These commands are supported on Windows only.
 Enable auto-start on Windows login:
 
 ```powershell
-.\dist\msg2md.exe startup enable --exe ".\dist\msg2md.exe"
+.\dist\msg2md-gui.exe startup enable --exe ".\dist\msg2md-gui.exe"
 ```
 
 Disable auto-start:
 
 ```powershell
-.\dist\msg2md.exe startup disable
+.\dist\msg2md-gui.exe startup disable
 ```
 
 Enable daily scheduled run at 09:30:
 
 ```powershell
-.\dist\msg2md.exe schedule enable \
-  --exe ".\dist\msg2md.exe" \
+.\dist\msg2md-gui.exe schedule enable \
+  --exe ".\dist\msg2md-gui.exe" \
   --time 09:30 \
   --args "export --output C:\\msg2md\\md --state C:\\msg2md\\state\\state.json --index C:\\msg2md\\state\\attachment-index.json --streaming --batch-size 50"
 ```
@@ -268,7 +277,7 @@ Enable daily scheduled run at 09:30:
 Disable scheduled run:
 
 ```powershell
-.\dist\msg2md.exe schedule disable
+.\dist\msg2md-gui.exe schedule disable
 ```
 
 Optional customization:

@@ -292,11 +292,54 @@ def test_main_export_worker_emits_progress_and_completion(monkeypatch, capsys, t
     assert lines[1]["stats"]["total_exported"] == 3
 
 
-    called = {}
+def test_streaming_export_reports_scan_progress(monkeypatch, tmp_path: Path):
+    from optimized_export import StreamingExportStats, StreamingExporter
 
-    def _fake_export_all(*args, **kwargs):
-        called.update(kwargs)
-        return ExportStats(total=0, exported=0, skipped=0, files_written=0)
+    class _FakeMail:
+        def __init__(self, message_id: str, subject: str, sent_ts: int):
+            self.message_id = message_id
+            self.subject = subject
+            self.sent_ts = sent_ts
+
+    class _FakeSource:
+        def iter_all_mails(self, **kwargs):
+            yield _FakeMail("1", "A", 1)
+            yield _FakeMail("2", "B", 2)
+            yield _FakeMail("3", "C", 3)
+
+        def save_attachments(self, message_id, output_dir):
+            return ()
+
+    progress_events = []
+
+    def _progress(total, processed, current_subject, message):
+        progress_events.append((total, processed, current_subject, message))
+
+    def _fake_export_all(**kwargs):
+        return ExportStats(total=1, exported=1, skipped=0, files_written=1, attachments_downloaded=0)
+
+    monkeypatch.setattr("optimized_export.export_all", _fake_export_all)
+
+    exporter = StreamingExporter(batch_size=2)
+    stats = exporter.export_streaming(
+        output_dir=tmp_path / "out",
+        state_path=tmp_path / "state.json",
+        index_path=tmp_path / "attachment-index.json",
+        source=_FakeSource(),
+        progress_callback=_progress,
+    )
+
+    assert isinstance(stats, StreamingExportStats)
+    assert any("Scanning Outlook..." in message for _, _, _, message in progress_events)
+    assert any(message == "Prepared batch of 2 mails after scanning 2" for _, _, _, message in progress_events)
+
+
+called = {}
+
+
+def _fake_export_all(*args, **kwargs):
+    called.update(kwargs)
+    return ExportStats(total=0, exported=0, skipped=0, files_written=0)
 
     monkeypatch.setattr("main.export_all", _fake_export_all)
 

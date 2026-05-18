@@ -1,6 +1,6 @@
 """Main GUI application for msg2md email export tool.
 
-Built with tkinter for zero-dependency Windows deployment.
+Built with tkinter for Windows deployment.
 """
 
 from __future__ import annotations
@@ -16,6 +16,8 @@ from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 from typing import Any, Tuple, cast
+
+from tkcalendar import DateEntry
 
 from gui.worker import CompleteMessage, ExportWorker, ProgressMessage, _normalize_source_input
 from main import (
@@ -41,7 +43,7 @@ class Msg2mdApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         self.root.title("msg2md - Outlook Email Exporter")
-        self.root.geometry("800x700")
+        self.root.geometry("800x650")
         self.root.minsize(700, 500)
 
         self._style = ttk.Style(self.root)
@@ -61,6 +63,7 @@ class Msg2mdApp:
         self._progress_popup_close_button: ttk.Button | None = None
         self._progress_popup_stop_button: ttk.Button | None = None
         self._progress_popup_force_stop_button: ttk.Button | None = None
+        self._progress_detail_var = tk.StringVar(value="")
         self._poll_after_id: str | None = None
 
         self._build_ui()
@@ -110,7 +113,6 @@ class Msg2mdApp:
 
         parent = self._scroll_content
         parent.columnconfigure(0, weight=1)
-        parent.rowconfigure(6, weight=1)
 
         header = ttk.Frame(parent)
         header.grid(row=0, column=0, sticky="ew", padx=16, pady=(16, 8))
@@ -135,7 +137,7 @@ class Msg2mdApp:
         )
 
         body = ttk.Frame(parent)
-        body.grid(row=2, column=0, sticky="nsew", padx=16, pady=(0, 8))
+        body.grid(row=2, column=0, sticky="ew", padx=16, pady=(0, 8))
         body.columnconfigure(0, weight=1)
         body.columnconfigure(1, weight=1)
 
@@ -170,16 +172,29 @@ class Msg2mdApp:
         frame_dates = ttk.LabelFrame(body, text="Date Range (optional)", padding=10, style="Section.TLabelframe")
         frame_dates.grid(row=0, column=1, sticky="nsew", padx=(8, 0), pady=(0, 8))
         frame_dates.columnconfigure(1, weight=1)
-        frame_dates.columnconfigure(3, weight=1)
 
         self._var_since = tk.StringVar()
         self._var_until = tk.StringVar()
         ttk.Label(frame_dates, text="Since").grid(row=0, column=0, sticky="w")
-        ttk.Entry(frame_dates, textvariable=self._var_since).grid(row=0, column=1, sticky="ew", padx=(8, 12))
-        ttk.Label(frame_dates, text="Until").grid(row=0, column=2, sticky="w")
-        ttk.Entry(frame_dates, textvariable=self._var_until).grid(row=0, column=3, sticky="ew", padx=(8, 0))
-        self._hint_label(frame_dates, "Use YYYY-MM-DD format.", wraplength=320).grid(
-            row=1, column=0, columnspan=4, sticky="ew", pady=(6, 0)
+        self._entry_since = DateEntry(
+            frame_dates,
+            textvariable=self._var_since,
+            date_pattern="yyyy-mm-dd",
+            width=16,
+        )
+        self._entry_since.grid(row=0, column=1, sticky="ew", padx=(8, 0))
+        self._entry_since.delete(0, "end")
+        ttk.Label(frame_dates, text="Until").grid(row=1, column=0, sticky="w", pady=(8, 0))
+        self._entry_until = DateEntry(
+            frame_dates,
+            textvariable=self._var_until,
+            date_pattern="yyyy-mm-dd",
+            width=16,
+        )
+        self._entry_until.grid(row=1, column=1, sticky="ew", padx=(8, 0), pady=(8, 0))
+        self._entry_until.delete(0, "end")
+        self._hint_label(frame_dates, "Pick a date or type YYYY-MM-DD. Leave blank to disable the filter.", wraplength=320).grid(
+            row=2, column=0, columnspan=2, sticky="ew", pady=(6, 0)
         )
 
         frame_behavior = ttk.LabelFrame(body, text="Export Behavior", padding=10, style="Section.TLabelframe")
@@ -407,14 +422,16 @@ class Msg2mdApp:
             row=0, column=0, sticky="ew"
         )
 
+        ttk.Label(frame, textvariable=self._progress_detail_var, justify="left").grid(row=1, column=0, sticky="ew", pady=(6, 0))
+
         self._progress_popup_bar = ttk.Progressbar(frame, mode="determinate", maximum=100)
-        self._progress_popup_bar.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+        self._progress_popup_bar.grid(row=2, column=0, sticky="ew", pady=(8, 0))
 
         self._progress_popup_log = scrolledtext.ScrolledText(frame, height=10, state="disabled", wrap="word")
-        self._progress_popup_log.grid(row=2, column=0, sticky="nsew", pady=(10, 0))
+        self._progress_popup_log.grid(row=3, column=0, sticky="nsew", pady=(10, 0))
 
         button_row = ttk.Frame(frame)
-        button_row.grid(row=3, column=0, sticky="ew", pady=(10, 0))
+        button_row.grid(row=4, column=0, sticky="ew", pady=(10, 0))
         button_row.columnconfigure(0, weight=1)
         button_row.columnconfigure(1, weight=1)
         button_row.columnconfigure(2, weight=1)
@@ -469,8 +486,20 @@ class Msg2mdApp:
 
     def _set_progress_mode(self, mode: str) -> None:
         self._progress_mode = mode
-        if self._progress_popup_bar is not None:
-            self._progress_popup_bar.configure(mode=mode)
+        if self._progress_popup_bar is None:
+            return
+        self._progress_popup_bar.stop()
+        self._progress_popup_bar.configure(mode=mode)
+        if mode == "indeterminate":
+            self._progress_popup_bar.start(10)
+
+    def _format_progress_detail(self, processed: int, total: int, *, determinate: bool) -> str:
+        if determinate and total > 0:
+            pct = min(100, max(0, (processed / total) * 100))
+            return f"Progress: {processed} / {total} ({pct:.0f}%)"
+        if processed > 0:
+            return f"Processed: {processed}"
+        return "Progress: waiting for first update"
 
     def _validate_inputs(
         self,
@@ -533,6 +562,7 @@ class Msg2mdApp:
         self._set_progress_mode("determinate")
         if self._progress_popup_bar is not None:
             self._progress_popup_bar["value"] = 0
+        self._progress_detail_var.set(self._format_progress_detail(0, 0, determinate=False))
         self._var_progress.set("Starting export...")
         if self._progress_popup_status is not None:
             self._progress_popup_status.set("Starting export...")
@@ -872,6 +902,9 @@ class Msg2mdApp:
             self._status_bar.configure(text=msg.message)
             if self._progress_popup_status is not None:
                 self._progress_popup_status.set(msg.message)
+            self._progress_detail_var.set(
+                self._format_progress_detail(msg.processed, msg.total, determinate=msg.determinate)
+            )
             if msg.determinate and msg.total > 0:
                 self._set_progress_mode("determinate")
                 pct = min(100, (msg.processed / msg.total) * 100)
@@ -928,6 +961,9 @@ class Msg2mdApp:
                 self._status_bar.configure(text="Export force-stopped")
                 if self._progress_popup_status is not None:
                     self._progress_popup_status.set("Export force-stopped")
+                self._progress_detail_var.set(
+                    self._format_progress_detail(stats.total_exported, stats.total_mails, determinate=stats.total_mails > 0)
+                )
                 self._log(f"Export force-stopped {summary.replace(chr(10), ' ')}")
                 messagebox.showwarning("Export Force-Stopped", summary)
             elif complete.status == "stopped":
@@ -935,6 +971,9 @@ class Msg2mdApp:
                 self._status_bar.configure(text="Export stopped")
                 if self._progress_popup_status is not None:
                     self._progress_popup_status.set("Export stopped")
+                self._progress_detail_var.set(
+                    self._format_progress_detail(stats.total_exported, stats.total_mails, determinate=stats.total_mails > 0)
+                )
                 self._log(f"Export stopped {summary.replace(chr(10), ' ')}")
                 messagebox.showinfo("Export Stopped", summary)
             else:
@@ -942,6 +981,7 @@ class Msg2mdApp:
                 self._status_bar.configure(text="Export complete")
                 if self._progress_popup_status is not None:
                     self._progress_popup_status.set("Export complete")
+                self._progress_detail_var.set(self._format_progress_detail(stats.total_mails, stats.total_mails, determinate=True))
                 self._log(f"Export complete {summary.replace(chr(10), ' ')}")
                 if self._progress_popup_bar is not None:
                     self._progress_popup_bar["value"] = 100

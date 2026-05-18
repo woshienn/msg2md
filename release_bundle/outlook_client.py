@@ -52,6 +52,8 @@ class LocalOutlookClient:
         folders: Tuple[str, ...] | None = None,
         newest_first: bool = False,
         include_subfolders: bool = True,
+        since_ts: int | None = None,
+        until_ts: int | None = None,
     ) -> Iterator[MailLike]:
         current_platform = (self._platform_name or platform.system()).lower()
         if current_platform != "windows":
@@ -88,6 +90,8 @@ class LocalOutlookClient:
                 root_names=root_names,
                 newest_first=newest_first,
                 include_subfolders=include_subfolders,
+                since_ts=since_ts,
+                until_ts=until_ts,
             )
 
     def save_attachments(self, message_id: str, output_dir: Path) -> Tuple[SavedAttachment, ...]:
@@ -228,13 +232,20 @@ class LocalOutlookClient:
         root_names: tuple[str, ...],
         newest_first: bool,
         include_subfolders: bool,
+        since_ts: int | None,
+        until_ts: int | None,
     ) -> Iterator[MailLike]:
         folder_name = str(getattr(folder, "Name", "") or "").strip()
         segment = self._normalize_folder_path(folder_name) if folder_name else ""
         current_path = "/".join(part for part in (parent_path, segment) if part)
 
         if self._path_matches(current_path, selected, root_names, include_subfolders):
-            for item in self._iter_folder_items(folder, newest_first=newest_first):
+            for item in self._iter_folder_items(
+                folder,
+                newest_first=newest_first,
+                since_ts=since_ts,
+                until_ts=until_ts,
+            ):
                 try:
                     item_class = getattr(item, "Class", None)
                 except Exception as exc:
@@ -264,9 +275,18 @@ class LocalOutlookClient:
                     root_names=root_names,
                     newest_first=newest_first,
                     include_subfolders=include_subfolders,
+                    since_ts=since_ts,
+                    until_ts=until_ts,
                 )
 
-    def _iter_folder_items(self, folder: Any, *, newest_first: bool = False) -> Iterator[Any]:
+    def _iter_folder_items(
+        self,
+        folder: Any,
+        *,
+        newest_first: bool = False,
+        since_ts: int | None = None,
+        until_ts: int | None = None,
+    ) -> Iterator[Any]:
         try:
             items = getattr(folder, "Items", None)
         except Exception:
@@ -279,9 +299,14 @@ class LocalOutlookClient:
                 sort_items = getattr(folder, "Items", None)
             except Exception:
                 sort_items = None
-            if sort_items is not None and hasattr(sort_items, "Sort"):
+            if sort_items is not None:
                 try:
-                    sort_items.Sort("[SentOn]", True)
+                    if since_ts is not None or until_ts is not None:
+                        restricted = self._restrict_items_by_date(sort_items, since_ts=since_ts, until_ts=until_ts)
+                        if restricted is not None:
+                            sort_items = restricted
+                    if hasattr(sort_items, "Sort"):
+                        sort_items.Sort("[SentOn]", True)
                     items = sort_items
                 except Exception as exc:
                     if not _is_com_error(exc):
@@ -394,6 +419,31 @@ class LocalOutlookClient:
         if isinstance(sent_on, datetime):
             return int(sent_on.timestamp())
         return 0
+
+    def _datetime_for_outlook_filter(self, ts: int) -> datetime:
+        return datetime.fromtimestamp(ts)
+
+    def _restrict_items_by_date(
+        self,
+        items: Any,
+        *,
+        since_ts: int | None,
+        until_ts: int | None,
+    ) -> Any | None:
+        if not hasattr(items, "Restrict"):
+            return None
+
+        clauses: list[str] = []
+        if since_ts is not None:
+            since_value = self._datetime_for_outlook_filter(since_ts).strftime("%m/%d/%Y %I:%M %p")
+            clauses.append(f"[SentOn] >= '{since_value}'")
+        if until_ts is not None:
+            until_value = self._datetime_for_outlook_filter(until_ts).strftime("%m/%d/%Y %I:%M %p")
+            clauses.append(f"[SentOn] <= '{until_value}'")
+        if not clauses:
+            return None
+
+        return items.Restrict(" AND ".join(clauses))
 
     def _split_recipients(self, raw: str) -> Tuple[str, ...]:
         normalized = raw.replace("；", ";").replace(",", ";")

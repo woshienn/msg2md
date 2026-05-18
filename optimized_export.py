@@ -14,11 +14,11 @@ Key design decisions:
 from __future__ import annotations
 
 import logging
-import queue
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Iterator, List, Protocol, Tuple
+from typing import List, Protocol, Tuple
 
 from main import CancellationSignal, ExportMode, ExportStats, export_all
 from outlook_client import LocalOutlookClient, SavedAttachment
@@ -114,6 +114,7 @@ class StreamingExporter:
         total_skipped = 0
         total_files_written = 0
         total_attachments_downloaded = 0
+        scanned_mails = 0
 
         for batch_num, batch in enumerate(
             self._iter_batches(
@@ -124,6 +125,7 @@ class StreamingExporter:
                 folders,
                 export_mode,
                 include_subfolders,
+                progress_callback,
             ),
             start=1,
         ):
@@ -133,7 +135,6 @@ class StreamingExporter:
                 break
 
             batch_total = len(batch)
-            total_mails += batch_total
 
             if progress_callback is not None:
                 progress_callback(
@@ -159,6 +160,7 @@ class StreamingExporter:
                     progress_callback=None,
                     cancel_requested=cancel_requested,
                 )
+                total_mails += stats.total
                 total_exported += stats.exported
                 total_skipped += stats.skipped
                 total_files_written += stats.files_written
@@ -202,31 +204,43 @@ class StreamingExporter:
         folders: Tuple[str, ...] | None,
         export_mode: ExportMode,
         include_subfolders: bool,
+        progress_callback: ExportProgress | None = None,
     ) -> Iterator[List[MailLike]]:
         """Iterate through mails in batch-sized chunks."""
         current_batch: List[MailLike] = []
+        scanned_mails = 0
 
-        iter_kwargs = {"folders": folders, "include_subfolders": include_subfolders}
+        iter_kwargs = {
+            "folders": folders,
+            "include_subfolders": include_subfolders,
+        }
         if isinstance(source, LocalOutlookClient):
             iter_kwargs["newest_first"] = True
+            iter_kwargs["since_ts"] = since_ts
+            iter_kwargs["until_ts"] = until_ts
 
         for mail in source.iter_all_mails(**iter_kwargs):
-            if since_ts is not None and mail.sent_ts < since_ts:
+            scanned_mails += 1
+            if progress_callback is not None and (scanned_mails == 1 or scanned_mails % 100 == 0):
+                progress_callback(0, scanned_mails, mail.subject, f"Scanning Outlook... {scanned_mails} mails scanned")
+            if since_ts is not None and not isinstance(source, LocalOutlookClient) and mail.sent_ts < since_ts:
                 continue
-
-            if until_ts is not None and mail.sent_ts > until_ts:
+            if until_ts is not None and not isinstance(source, LocalOutlookClient) and mail.sent_ts > until_ts:
                 continue
-
             if export_mode == "incremental" and store.is_processed(mail.message_id):
                 continue
 
             current_batch.append(mail)
 
             if len(current_batch) >= self.batch_size:
+                if progress_callback is not None:
+                    progress_callback(0, scanned_mails, current_batch[0].subject, f"Prepared batch of {len(current_batch)} mails after scanning {scanned_mails}")
                 yield current_batch
                 current_batch = []
 
         if current_batch:
+            if progress_callback is not None:
+                progress_callback(0, scanned_mails, current_batch[0].subject, f"Prepared final batch of {len(current_batch)} mails after scanning {scanned_mails}")
             yield current_batch
 
 
@@ -242,6 +256,8 @@ class _BatchMailSource:
         folders: Tuple[str, ...] | None = None,
         newest_first: bool = False,
         include_subfolders: bool = True,
+        since_ts: int | None = None,
+        until_ts: int | None = None,
     ) -> Iterator[MailLike]:
         return iter(self._mails)
 

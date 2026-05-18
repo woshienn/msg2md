@@ -14,11 +14,11 @@ Key design decisions:
 from __future__ import annotations
 
 import logging
-import queue
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Iterator, List, Protocol, Tuple
+from typing import List, Protocol, Tuple
 
 from main import CancellationSignal, ExportMode, ExportStats, export_all
 from outlook_client import LocalOutlookClient, SavedAttachment
@@ -206,17 +206,20 @@ class StreamingExporter:
         """Iterate through mails in batch-sized chunks."""
         current_batch: List[MailLike] = []
 
-        iter_kwargs = {"folders": folders, "include_subfolders": include_subfolders}
+        iter_kwargs = {
+            "folders": folders,
+            "include_subfolders": include_subfolders,
+        }
         if isinstance(source, LocalOutlookClient):
             iter_kwargs["newest_first"] = True
+            iter_kwargs["since_ts"] = since_ts
+            iter_kwargs["until_ts"] = until_ts
 
         for mail in source.iter_all_mails(**iter_kwargs):
-            if since_ts is not None and mail.sent_ts < since_ts:
+            if since_ts is not None and not isinstance(source, LocalOutlookClient) and mail.sent_ts < since_ts:
                 continue
-
-            if until_ts is not None and mail.sent_ts > until_ts:
+            if until_ts is not None and not isinstance(source, LocalOutlookClient) and mail.sent_ts > until_ts:
                 continue
-
             if export_mode == "incremental" and store.is_processed(mail.message_id):
                 continue
 
@@ -242,6 +245,8 @@ class _BatchMailSource:
         folders: Tuple[str, ...] | None = None,
         newest_first: bool = False,
         include_subfolders: bool = True,
+        since_ts: int | None = None,
+        until_ts: int | None = None,
     ) -> Iterator[MailLike]:
         return iter(self._mails)
 

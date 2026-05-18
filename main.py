@@ -31,6 +31,8 @@ class MailSource(Protocol):
         folders: Tuple[str, ...] | None = None,
         newest_first: bool = False,
         include_subfolders: bool = True,
+        since_ts: int | None = None,
+        until_ts: int | None = None,
     ) -> Iterator[MailLike]: ...
 
 
@@ -67,6 +69,8 @@ class FakeMailSource:
         folders: Tuple[str, ...] | None = None,
         newest_first: bool = False,
         include_subfolders: bool = True,
+        since_ts: int | None = None,
+        until_ts: int | None = None,
     ) -> Iterator[MailLike]:
         return iter(self.mails)
 
@@ -419,26 +423,40 @@ def _iter_all_mails_compat(
     folders: Tuple[str, ...] | None,
     include_subfolders: bool,
     newest_first: bool = False,
+    since_ts: int | None = None,
+    until_ts: int | None = None,
 ) -> Iterator[MailLike]:
     try:
         return source.iter_all_mails(
             folders=folders,
             newest_first=newest_first,
             include_subfolders=include_subfolders,
+            since_ts=since_ts,
+            until_ts=until_ts,
         )
     except TypeError as exc:
         message = str(exc)
-        if "newest_first" not in message and "include_subfolders" not in message:
-            raise
+        if "since_ts" not in message and "until_ts" not in message:
+            if "newest_first" not in message and "include_subfolders" not in message:
+                raise
         try:
             return source.iter_all_mails(
                 folders=folders,
+                newest_first=newest_first,
                 include_subfolders=include_subfolders,
             )
         except TypeError as nested_exc:
-            if "include_subfolders" not in str(nested_exc):
+            if "newest_first" not in str(nested_exc) and "include_subfolders" not in str(nested_exc):
                 raise
-            return source.iter_all_mails(folders=folders)
+            try:
+                return source.iter_all_mails(
+                    folders=folders,
+                    include_subfolders=include_subfolders,
+                )
+            except TypeError as legacy_exc:
+                if "include_subfolders" not in str(legacy_exc):
+                    raise
+                return source.iter_all_mails(folders=folders)
 
 
 def export_all(
@@ -475,6 +493,8 @@ def export_all(
         folders,
         include_subfolders,
         newest_first=isinstance(source, LocalOutlookClient),
+        since_ts=since_ts,
+        until_ts=until_ts,
     ):
         _raise_if_cancelled(cancel_requested)
         total += 1
