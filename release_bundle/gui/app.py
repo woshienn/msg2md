@@ -54,7 +54,14 @@ class Msg2mdApp:
         self._scroll_content: ttk.Frame | None = None
         self._scroll_window_id: int | None = None
         self._mousewheel_bound = False
-        self._progress_mode: str = "determinate"
+        self._progress_popup: tk.Toplevel | None = None
+        self._progress_popup_status: tk.StringVar | None = None
+        self._progress_popup_bar: ttk.Progressbar | None = None
+        self._progress_popup_log: scrolledtext.ScrolledText | None = None
+        self._progress_popup_close_button: ttk.Button | None = None
+        self._progress_popup_stop_button: ttk.Button | None = None
+        self._progress_popup_force_stop_button: ttk.Button | None = None
+        self._poll_after_id: str | None = None
 
         self._build_ui()
         self._check_platform()
@@ -261,29 +268,18 @@ class Msg2mdApp:
         ttk.Button(frame_actions, text="Automation...", command=self._open_automation_dialog, width=18).grid(
             row=1, column=0, sticky="ew", pady=(8, 0)
         )
-        self._hint_label(frame_actions, "Ready to export", wraplength=320).grid(row=2, column=0, columnspan=2, sticky="ew", pady=(8, 0))
-
-        frame_progress = ttk.LabelFrame(parent, text="Progress", padding=10, style="Section.TLabelframe")
-        frame_progress.grid(row=3, column=0, sticky="ew", padx=16, pady=(0, 8))
-
         self._var_progress = tk.StringVar(value="Ready")
-        ttk.Label(frame_progress, textvariable=self._var_progress, wraplength=720, justify="left").pack(anchor="w", fill="x")
-        self._progress_bar = ttk.Progressbar(frame_progress, mode="determinate", maximum=100)
-        self._progress_bar.pack(fill="x", pady=(6, 0))
-        self._hint_label(frame_progress, "Detailed activity appears in the log below.", wraplength=720).pack(
-            anchor="w", fill="x", pady=(6, 0)
+        ttk.Label(frame_actions, textvariable=self._var_progress, wraplength=320, justify="left").grid(
+            row=2, column=0, columnspan=2, sticky="ew", pady=(8, 0)
+        )
+        self._hint_label(frame_actions, "Detailed progress opens in a separate window during export.", wraplength=320).grid(
+            row=3, column=0, columnspan=2, sticky="ew", pady=(6, 0)
         )
 
         self._var_auto_exe = tk.StringVar(value=str(Path(sys.executable).resolve()))
         self._var_auto_start_time = tk.StringVar(value="09:30")
         self._var_auto_startup_name = tk.StringVar(value="msg2md")
         self._var_auto_task_name = tk.StringVar(value="msg2md-daily")
-
-        frame_log = ttk.LabelFrame(parent, text="Activity Log", padding=10, style="Section.TLabelframe")
-        frame_log.grid(row=6, column=0, sticky="nsew", padx=16, pady=(0, 16))
-
-        self._text_log = scrolledtext.ScrolledText(frame_log, height=12, state="disabled", wrap="word")
-        self._text_log.pack(fill="both", expand=True)
 
         for widget in (
             self._scroll_canvas,
@@ -296,8 +292,6 @@ class Msg2mdApp:
             frame_time,
             frame_folders,
             frame_actions,
-            frame_progress,
-            frame_log,
         ):
             self._bind_scrollable_widget(widget)
 
@@ -380,11 +374,103 @@ class Msg2mdApp:
         self._check_include_subfolders.configure(state=outlook_enabled)
 
     def _log(self, message: str) -> None:
+        if self._progress_popup_log is None:
+            return
         timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        self._text_log.configure(state="normal")
-        self._text_log.insert("end", f"[{timestamp}] {message}\n")
-        self._text_log.see("end")
-        self._text_log.configure(state="disabled")
+        self._progress_popup_log.configure(state="normal")
+        self._progress_popup_log.insert("end", f"[{timestamp}] {message}\n")
+        self._progress_popup_log.see("end")
+        self._progress_popup_log.configure(state="disabled")
+
+    def _show_progress_popup(self) -> None:
+        if self._progress_popup is not None and self._progress_popup.winfo_exists():
+            self._progress_popup.deiconify()
+            self._progress_popup.lift()
+            self._progress_popup.focus_force()
+            return
+
+        popup = tk.Toplevel(self.root)
+        popup.title("Export Progress")
+        popup.geometry("640x380")
+        popup.minsize(520, 280)
+        popup.resizable(True, True)
+        popup.transient(self.root)
+        popup.protocol("WM_DELETE_WINDOW", self._close_progress_popup)
+
+        frame = ttk.Frame(popup, padding=12)
+        frame.pack(fill="both", expand=True)
+        frame.columnconfigure(0, weight=1)
+        frame.rowconfigure(2, weight=1)
+
+        self._progress_popup_status = tk.StringVar(value="Starting export...")
+        ttk.Label(frame, textvariable=self._progress_popup_status, wraplength=580, justify="left").grid(
+            row=0, column=0, sticky="ew"
+        )
+
+        self._progress_popup_bar = ttk.Progressbar(frame, mode="determinate", maximum=100)
+        self._progress_popup_bar.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+
+        self._progress_popup_log = scrolledtext.ScrolledText(frame, height=10, state="disabled", wrap="word")
+        self._progress_popup_log.grid(row=2, column=0, sticky="nsew", pady=(10, 0))
+
+        button_row = ttk.Frame(frame)
+        button_row.grid(row=3, column=0, sticky="ew", pady=(10, 0))
+        button_row.columnconfigure(0, weight=1)
+        button_row.columnconfigure(1, weight=1)
+        button_row.columnconfigure(2, weight=1)
+
+        self._progress_popup_stop_button = ttk.Button(button_row, text="Stop", command=self._stop_export, width=14)
+        self._progress_popup_stop_button.grid(row=0, column=0, sticky="w")
+        self._progress_popup_force_stop_button = ttk.Button(
+            button_row,
+            text="Force Stop",
+            command=self._force_stop_export,
+            width=14,
+        )
+        self._progress_popup_force_stop_button.grid(row=0, column=1)
+        self._progress_popup_close_button = ttk.Button(
+            button_row,
+            text="Close",
+            command=self._close_progress_popup,
+            state="disabled",
+            width=14,
+        )
+        self._progress_popup_close_button.grid(row=0, column=2, sticky="e")
+
+        self._progress_popup = popup
+        self._set_progress_mode("determinate")
+        if self._progress_popup_bar is not None:
+            self._progress_popup_bar["value"] = 0
+        popup.lift()
+        popup.focus_force()
+
+    def _close_progress_popup(self) -> None:
+        if self._worker is not None:
+            messagebox.showwarning("Export Running", "Export is still running. Please stop it before closing the progress window.")
+            return
+        if self._progress_popup is not None:
+            self._progress_popup.destroy()
+        self._progress_popup = None
+        self._progress_popup_status = None
+        self._progress_popup_bar = None
+        self._progress_popup_log = None
+        self._progress_popup_close_button = None
+        self._progress_popup_stop_button = None
+        self._progress_popup_force_stop_button = None
+
+    def _set_export_controls_enabled(self, enabled: bool) -> None:
+        state = "normal" if enabled else "disabled"
+        readonly_state = "readonly" if enabled else "disabled"
+        self._combo_source.configure(state=readonly_state)
+        self._entry_input.configure(state=state if self._var_source.get() in {"msg", "pst"} else "disabled")
+        self._btn_input_browse.configure(state=state if self._var_source.get() in {"msg", "pst"} else "disabled")
+        self._check_include_subfolders.configure(state=state if self._var_source.get() == "outlook" else "disabled")
+        self._text_folders.configure(state=state if self._var_source.get() == "outlook" else "disabled")
+
+    def _set_progress_mode(self, mode: str) -> None:
+        self._progress_mode = mode
+        if self._progress_popup_bar is not None:
+            self._progress_popup_bar.configure(mode=mode)
 
     def _validate_inputs(
         self,
@@ -439,12 +525,17 @@ class Msg2mdApp:
             messagebox.showerror("Validation Error", str(exc))
             return
 
+        self._set_export_controls_enabled(False)
         self._btn_start.configure(state="disabled")
         self._btn_stop.configure(state="normal")
         self._btn_force_stop.configure(state="normal")
+        self._show_progress_popup()
         self._set_progress_mode("determinate")
-        self._progress_bar["value"] = 0
+        if self._progress_popup_bar is not None:
+            self._progress_popup_bar["value"] = 0
         self._var_progress.set("Starting export...")
+        if self._progress_popup_status is not None:
+            self._progress_popup_status.set("Starting export...")
         self._log("Starting export...")
 
         self._worker = ExportWorker(
@@ -746,19 +837,14 @@ class Msg2mdApp:
         ttk.Button(buttons, text="Enable Schedule", command=_enable_schedule_from_dialog).grid(row=0, column=2, sticky="ew", padx=(8, 0))
         ttk.Button(buttons, text="Disable Schedule", command=_disable_schedule_from_dialog).grid(row=0, column=3, sticky="ew", padx=(8, 0))
 
-    def _set_progress_mode(self, mode: str) -> None:
-        if self._progress_mode == mode:
-            return
-        self._progress_bar.stop()
-        self._progress_bar.configure(mode=mode)
-        if mode == "indeterminate":
-            self._progress_bar.start(10)
-        self._progress_mode = mode
-
     def _stop_export(self) -> None:
         if self._worker is not None:
             self._worker.stop()
             self._var_progress.set("Stopping...")
+            if self._progress_popup_status is not None:
+                self._progress_popup_status.set("Stopping...")
+            if self._progress_popup_stop_button is not None:
+                self._progress_popup_stop_button.configure(state="disabled")
             self._log("Stop requested, waiting for current batch to complete...")
 
     def _force_stop_export(self) -> None:
@@ -766,11 +852,16 @@ class Msg2mdApp:
             self._worker.force_stop()
             self._btn_stop.configure(state="disabled")
             self._btn_force_stop.configure(state="disabled")
+            if self._progress_popup_stop_button is not None:
+                self._progress_popup_stop_button.configure(state="disabled")
+            if self._progress_popup_force_stop_button is not None:
+                self._progress_popup_force_stop_button.configure(state="disabled")
             self._var_progress.set("Force stopping...")
-            self._log("Force stop requested, stopping at the earliest safe checkpoint...")
+            if self._progress_popup_status is not None:
+                self._progress_popup_status.set("Force stopping...")
+            self._log("Force stop requested, terminating export immediately...")
 
     def _poll_progress(self) -> None:
-        # Drain progress queue
         while True:
             try:
                 msg = self._progress_queue.get_nowait()
@@ -779,33 +870,43 @@ class Msg2mdApp:
 
             self._var_progress.set(msg.message)
             self._status_bar.configure(text=msg.message)
+            if self._progress_popup_status is not None:
+                self._progress_popup_status.set(msg.message)
             if msg.determinate and msg.total > 0:
                 self._set_progress_mode("determinate")
                 pct = min(100, (msg.processed / msg.total) * 100)
-                self._progress_bar["value"] = pct
+                if self._progress_popup_bar is not None:
+                    self._progress_popup_bar["value"] = pct
             else:
                 self._set_progress_mode("indeterminate")
             self._log(msg.message)
 
-        # Check for completion
         try:
             complete = self._complete_queue.get_nowait()
         except queue.Empty:
-            # Not done yet, schedule next poll
             self._poll_after_id = self.root.after(100, self._poll_progress)
             return
 
         self._handle_completion(complete)
 
     def _handle_completion(self, complete: CompleteMessage) -> None:
+        self._set_export_controls_enabled(True)
         self._btn_start.configure(state="normal")
         self._btn_stop.configure(state="disabled")
         self._btn_force_stop.configure(state="disabled")
+        if self._progress_popup_stop_button is not None:
+            self._progress_popup_stop_button.configure(state="disabled")
+        if self._progress_popup_force_stop_button is not None:
+            self._progress_popup_force_stop_button.configure(state="disabled")
+        if self._progress_popup_close_button is not None:
+            self._progress_popup_close_button.configure(state="normal")
 
         if complete.status == "failed" and complete.error is not None:
             self._set_progress_mode("determinate")
             self._var_progress.set("Export failed")
             self._status_bar.configure(text="Export failed")
+            if self._progress_popup_status is not None:
+                self._progress_popup_status.set("Export failed")
             self._log(f"ERROR: {complete.error}")
             messagebox.showerror("Export Failed", complete.error)
         elif complete.stats is not None:
@@ -825,23 +926,31 @@ class Msg2mdApp:
             if complete.status == "force_stopped":
                 self._var_progress.set("Export force-stopped")
                 self._status_bar.configure(text="Export force-stopped")
+                if self._progress_popup_status is not None:
+                    self._progress_popup_status.set("Export force-stopped")
                 self._log(f"Export force-stopped {summary.replace(chr(10), ' ')}")
                 messagebox.showwarning("Export Force-Stopped", summary)
             elif complete.status == "stopped":
                 self._var_progress.set("Export stopped")
                 self._status_bar.configure(text="Export stopped")
+                if self._progress_popup_status is not None:
+                    self._progress_popup_status.set("Export stopped")
                 self._log(f"Export stopped {summary.replace(chr(10), ' ')}")
                 messagebox.showinfo("Export Stopped", summary)
             else:
                 self._var_progress.set("Export complete")
                 self._status_bar.configure(text="Export complete")
+                if self._progress_popup_status is not None:
+                    self._progress_popup_status.set("Export complete")
                 self._log(f"Export complete {summary.replace(chr(10), ' ')}")
-                self._progress_bar["value"] = 100
-                messagebox.showinfo("Export Complete", summary)
+                if self._progress_popup_bar is not None:
+                    self._progress_popup_bar["value"] = 100
         else:
             self._set_progress_mode("determinate")
             self._var_progress.set("Export stopped")
             self._status_bar.configure(text="Export stopped")
+            if self._progress_popup_status is not None:
+                self._progress_popup_status.set("Export stopped")
             self._log("Export stopped")
 
         self._worker = None

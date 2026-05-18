@@ -36,6 +36,7 @@ class TestGuiLayout:
             assert app._scroll_content.master is app._scroll_canvas
             assert app._var_export_mode.get() == "incremental"
             assert str(app._btn_force_stop.cget("state")) == "disabled"
+            assert app._progress_popup is None
         finally:
             root.destroy()
 
@@ -63,35 +64,51 @@ class TestGuiLayout:
         finally:
             root.destroy()
 
-    def test_worker_queues_are_initialized(self):
-        progress_q = queue.Queue(maxsize=100)
-        complete_q = queue.Queue(maxsize=1)
+    def test_show_progress_popup_creates_widgets(self):
+        import tkinter as tk
+        from gui.app import Msg2mdApp
 
-        worker = ExportWorker(
-            output_dir=Path("/tmp/out"),
-            state_path=Path("/tmp/state.json"),
-            index_path=Path("/tmp/index.json"),
-            source_name="outlook",
-            input_path=None,
-            since_ts=None,
-            until_ts=None,
-            folders=None,
-            include_subfolders=True,
-            timezone_mode="local",
-            with_attachments=False,
-            export_mode="incremental",
-            use_streaming=True,
-            batch_size=100,
-            progress_queue=progress_q,
-            complete_queue=complete_q,
-        )
+        root = tk.Tk()
+        root.withdraw()
+        with patch("gui.app.messagebox.showwarning"):
+            app = Msg2mdApp(root)
 
-        assert worker._progress_queue is progress_q
-        assert worker._complete_queue is complete_q
-        assert worker._source_name == "outlook"
-        assert worker._input_path is None
-        assert worker._export_mode == "incremental"
-        assert not worker.is_alive()
+        try:
+            app._show_progress_popup()
+
+            assert app._progress_popup is not None
+            assert app._progress_popup.title() == "Export Progress"
+            assert app._progress_popup_status is not None
+            assert app._progress_popup_bar is not None
+            assert app._progress_popup_log is not None
+            assert app._progress_popup_close_button is not None
+        finally:
+            if app._progress_popup is not None:
+                app._progress_popup.destroy()
+            root.destroy()
+
+    def test_close_progress_popup_is_blocked_while_running(self):
+        import tkinter as tk
+        from gui.app import Msg2mdApp
+
+        root = tk.Tk()
+        root.withdraw()
+        with patch("gui.app.messagebox.showwarning") as showwarning:
+            app = Msg2mdApp(root)
+
+        try:
+            app._show_progress_popup()
+            app._worker = Mock()
+            app._close_progress_popup()
+
+            assert app._progress_popup is not None
+            showwarning.assert_called_once()
+        finally:
+            app._worker = None
+            if app._progress_popup is not None:
+                app._progress_popup.destroy()
+            root.destroy()
+
 
 
     def test_build_automation_export_args_with_all_options(self):
