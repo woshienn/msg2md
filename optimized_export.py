@@ -14,13 +14,13 @@ Key design decisions:
 from __future__ import annotations
 
 import logging
-import queue
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Iterator, List, Protocol, Tuple
+from typing import List, Protocol, Tuple
 
-from main import ExportMode, ExportStats, export_all
+from main import CancellationSignal, ExportMode, ExportStats, export_all
 from outlook_client import LocalOutlookClient, SavedAttachment
 from state_store import StateStore
 from subject_grouper import MailLike
@@ -51,6 +51,7 @@ class StreamingExportStats:
     total_attachments_downloaded: int
     total_elapsed_seconds: float
     failed_batches: Tuple[int, ...]
+    stopped: bool = False
 
 
 class StreamingExporter:
@@ -71,6 +72,10 @@ class StreamingExporter:
         """Signal the exporter to stop after current batch completes."""
         self._stop_event.set()
 
+    def force_stop(self) -> None:
+        """Signal the exporter to stop at the earliest safe checkpoint."""
+        self._stop_event.set()
+
     def export_streaming(
         self,
         output_dir: Path,
@@ -83,7 +88,9 @@ class StreamingExporter:
         timezone_mode: str = "local",
         with_attachments: bool = False,
         export_mode: ExportMode = "incremental",
+        include_subfolders: bool = True,
         progress_callback: ExportProgress | None = None,
+        cancel_requested: CancellationSignal | None = None,
     ) -> StreamingExportStats:
         """Export emails in streaming batches with progress tracking.
 
@@ -94,9 +101,12 @@ class StreamingExporter:
         import time
 
         store = StateStore(state_path)
+        if export_mode != "incremental":
+            raise ValueError("streaming export only supports incremental mode")
         output_dir.mkdir(parents=True, exist_ok=True)
 
         failed_batches: List[int] = []
+        stopped = False
 
         start_time = time.monotonic()
         total_mails = 0
@@ -104,6 +114,7 @@ class StreamingExporter:
         total_skipped = 0
         total_files_written = 0
         total_attachments_downloaded = 0
+        scanned_mails = 0
 
         for batch_num, batch in enumerate(
             self._iter_batches(
@@ -113,15 +124,17 @@ class StreamingExporter:
                 until_ts,
                 folders,
                 export_mode,
+                include_subfolders,
+                progress_callback,
             ),
             start=1,
         ):
-            if self._stop_event.is_set():
+            if self._stop_event.is_set() or (cancel_requested is not None and cancel_requested()):
                 logger.info("Stop requested, exiting after batch %d", batch_num - 1)
+                stopped = True
                 break
 
             batch_total = len(batch)
-            total_mails += batch_total
 
             if progress_callback is not None:
                 progress_callback(
@@ -143,8 +156,11 @@ class StreamingExporter:
                     timezone_mode=timezone_mode,
                     with_attachments=with_attachments,
                     export_mode=export_mode,
+                    include_subfolders=include_subfolders,
                     progress_callback=None,
+                    cancel_requested=cancel_requested,
                 )
+                total_mails += stats.total
                 total_exported += stats.exported
                 total_skipped += stats.skipped
                 total_files_written += stats.files_written
@@ -162,7 +178,8 @@ class StreamingExporter:
                 logger.error("Batch %d failed: %s", batch_num, e)
                 failed_batches.append(batch_num)
 
-            if self._stop_event.is_set():
+            if self._stop_event.is_set() or (cancel_requested is not None and cancel_requested()):
+                stopped = True
                 break
 
         total_elapsed = time.monotonic() - start_time
@@ -175,6 +192,7 @@ class StreamingExporter:
             total_attachments_downloaded=total_attachments_downloaded,
             total_elapsed_seconds=total_elapsed,
             failed_batches=tuple(failed_batches),
+            stopped=stopped,
         )
 
     def _iter_batches(
@@ -185,31 +203,44 @@ class StreamingExporter:
         until_ts: int | None,
         folders: Tuple[str, ...] | None,
         export_mode: ExportMode,
+        include_subfolders: bool,
+        progress_callback: ExportProgress | None = None,
     ) -> Iterator[List[MailLike]]:
         """Iterate through mails in batch-sized chunks."""
         current_batch: List[MailLike] = []
+        scanned_mails = 0
 
-        iter_kwargs = {"folders": folders}
+        iter_kwargs = {
+            "folders": folders,
+            "include_subfolders": include_subfolders,
+        }
         if isinstance(source, LocalOutlookClient):
             iter_kwargs["newest_first"] = True
+            iter_kwargs["since_ts"] = since_ts
+            iter_kwargs["until_ts"] = until_ts
 
         for mail in source.iter_all_mails(**iter_kwargs):
-            if since_ts is not None and mail.sent_ts < since_ts:
+            scanned_mails += 1
+            if progress_callback is not None and (scanned_mails == 1 or scanned_mails % 100 == 0):
+                progress_callback(0, scanned_mails, mail.subject, f"Scanning Outlook... {scanned_mails} mails scanned")
+            if since_ts is not None and not isinstance(source, LocalOutlookClient) and mail.sent_ts < since_ts:
                 continue
-
-            if until_ts is not None and mail.sent_ts > until_ts:
+            if until_ts is not None and not isinstance(source, LocalOutlookClient) and mail.sent_ts > until_ts:
                 continue
-
             if export_mode == "incremental" and store.is_processed(mail.message_id):
                 continue
 
             current_batch.append(mail)
 
             if len(current_batch) >= self.batch_size:
+                if progress_callback is not None:
+                    progress_callback(0, scanned_mails, current_batch[0].subject, f"Prepared batch of {len(current_batch)} mails after scanning {scanned_mails}")
                 yield current_batch
                 current_batch = []
 
         if current_batch:
+            if progress_callback is not None:
+                progress_callback(0, scanned_mails, current_batch[0].subject, f"Prepared final batch of {len(current_batch)} mails after scanning {scanned_mails}")
             yield current_batch
 
 
@@ -223,6 +254,10 @@ class _BatchMailSource:
     def iter_all_mails(
         self,
         folders: Tuple[str, ...] | None = None,
+        newest_first: bool = False,
+        include_subfolders: bool = True,
+        since_ts: int | None = None,
+        until_ts: int | None = None,
     ) -> Iterator[MailLike]:
         return iter(self._mails)
 

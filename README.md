@@ -18,7 +18,7 @@ Implemented:
 - Optional in-export attachment download beside each subject markdown export with stable hashed filenames
 - **Windows GUI** (tkinter) for visual export with real-time progress
 - **Streaming batch export** for large mailboxes with controlled memory usage
-- **Newest-first Outlook incremental export** in 50-mail streaming batches per folder
+- **Newest-first Outlook export** in 50-mail streaming batches per folder
 
 ## Requirements
 
@@ -81,6 +81,53 @@ Optional PST support requires the `readpst` command from `libpst`:
 python3 -m pytest -q
 ```
 
+## Build EXE (Windows)
+
+To build a standalone executable for Windows, it is recommended to use a virtual environment to keep the package size small.
+
+### 1. Set up a clean environment
+
+```powershell
+# Create and activate venv
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+
+# Install required dependencies
+pip install --upgrade pip
+pip install pyinstaller pywin32 extract-msg
+```
+
+### 2. Build using Spec file (Recommended)
+
+If you have a `.spec` file in the `release_bundle` directory:
+
+```powershell
+pyinstaller release_bundle/msg2md-gui.spec
+```
+
+### 3. Build manually
+
+To build the GUI version from scratch:
+
+```powershell
+pyinstaller --onefile --windowed --name msg2md-gui gui_launcher.py
+```
+
+To build the CLI version:
+
+```powershell
+pyinstaller --onefile --name msg2md main.py
+```
+
+Output EXE path:
+- `dist\msg2md-gui.exe`
+- `dist\msg2md.exe`
+
+Notes:
+- Use `--windowed` (or `-w`) for the GUI to avoid a console window appearing.
+- Ensure all source files are in the `release_bundle` folder before running PyInstaller if your spec file points there.
+- The `dist/` folder will contain your final `.exe`.
+
 Export all mails to markdown using local Outlook:
 
 ```bash
@@ -90,7 +137,7 @@ python3 main.py export \
   --index ./exports/state/attachment-index.json
 ```
 
-Export Outlook incrementally in 50-mail streaming batches, newest first within each folder:
+Export Outlook in 50-mail streaming batches, newest first within each folder:
 
 ```bash
 python3 main.py export \
@@ -154,9 +201,9 @@ Date filter behavior:
 - `--until` ends at `23:59:59` on the given day in selected timezone (full-day inclusive).
 - Use `--timezone utc` for UTC-based filtering and rendering.
 - Both options are optional and can be used independently.
-- `--streaming` is available for Outlook incremental export only.
-- Streaming mode processes 50 mails per batch by default and prefers newer mail first within each matched Outlook folder.
-- Stopping or interrupting a streaming incremental export preserves completed batches through the existing state store.
+- `--streaming` is available for all sources (`outlook`, `msg`, `pst`).
+- In Outlook source, streaming prefers newer mail first within each matched Outlook folder.
+- Stopping or interrupting a streaming export preserves completed batches through the existing state store.
 
 Output structure:
 - Markdown files are exported under subject folders:
@@ -222,6 +269,41 @@ When `--with-attachments` is enabled:
 - Attachments are placed directly in the same subject folder as the exported markdown file.
 - Saved filenames are stable and collision-safe: `<original-stem>_<message-hash><suffix>`.
 - Markdown attachment list uses relative clickable links to those files.
+
+## Windows auto-start and scheduled run
+
+These commands are supported on Windows only.
+
+Enable auto-start on Windows login:
+
+```powershell
+.\dist\msg2md.exe startup enable --exe ".\dist\msg2md.exe"
+```
+
+Disable auto-start:
+
+```powershell
+.\dist\msg2md.exe startup disable
+```
+
+Enable daily scheduled run at 09:30:
+
+```powershell
+.\dist\msg2md.exe schedule enable \
+  --exe ".\dist\msg2md.exe" \
+  --time 09:30 \
+  --args "export --output C:\\msg2md\\md --state C:\\msg2md\\state\\state.json --index C:\\msg2md\\state\\attachment-index.json --streaming --batch-size 50"
+```
+
+Disable scheduled run:
+
+```powershell
+.\dist\msg2md.exe schedule disable
+```
+
+Optional customization:
+- startup app name: `startup enable --app-name my-msg2md`
+- schedule task name: `schedule enable --task-name my-msg2md-daily`
 
 Example with attachments and embedded history expansion:
 
@@ -297,6 +379,7 @@ GUI features:
 - **Streaming mode** toggle (recommended for 1000+ emails)
 - Real-time progress bar and log output
 - Start / Stop controls
+- **Automation submenu**: open `Actions -> Automation...` to configure Windows startup and daily schedule with structured options (no manual args typing)
 
 GUI source behavior:
 - `outlook`: no input path required; folder selection remains available.
@@ -306,6 +389,13 @@ GUI source behavior:
 - PST mode requires `readpst` to be installed and available on `PATH`.
 
 The GUI runs export in a background thread so the interface stays responsive. Stop gracefully halts after the current batch completes.
+
+GUI automation flow (Windows):
+- Open `Actions -> Automation...`
+- Set EXE path, startup/task name, daily time
+- Choose export options: output/source/input/timezone/export mode/streaming/batch size/attachments/date range/folders
+- Click one of: `Enable Startup`, `Disable Startup`, `Enable Schedule`, `Disable Schedule`
+- The app generates the command arguments automatically from selected options
 
 ## Streaming Export (Large Mailboxes)
 

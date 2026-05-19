@@ -1,3 +1,4 @@
+import json
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -30,6 +31,7 @@ def test_main_export_command(monkeypatch, capsys, tmp_path: Path):
         timezone_mode="local",
         with_attachments=False,
         export_mode="incremental",
+        include_subfolders=True,
     ):
         called["output_dir"] = output_dir
         called["state_path"] = state_path
@@ -41,6 +43,7 @@ def test_main_export_command(monkeypatch, capsys, tmp_path: Path):
         called["timezone_mode"] = timezone_mode
         called["with_attachments"] = with_attachments
         called["export_mode"] = export_mode
+        called["include_subfolders"] = include_subfolders
         return ExportStats(total=3, exported=2, skipped=1, files_written=1, attachments_downloaded=4)
 
     monkeypatch.setattr("main.export_all", _fake_export_all)
@@ -97,6 +100,7 @@ def test_main_export_command(monkeypatch, capsys, tmp_path: Path):
         timezone_mode="local",
         with_attachments=False,
         export_mode="incremental",
+        include_subfolders=True,
     ):
         called["output_dir"] = output_dir
         called["state_path"] = state_path
@@ -108,6 +112,7 @@ def test_main_export_command(monkeypatch, capsys, tmp_path: Path):
         called["timezone_mode"] = timezone_mode
         called["with_attachments"] = with_attachments
         called["export_mode"] = export_mode
+        called["include_subfolders"] = include_subfolders
         return ExportStats(total=3, exported=2, skipped=1, files_written=1, attachments_downloaded=4)
 
     monkeypatch.setattr("main.export_all", _fake_export_all)
@@ -248,11 +253,93 @@ def test_main_export_streaming_overwrite_command(monkeypatch, capsys, tmp_path: 
     assert called["export_mode"] == "overwrite"
 
 
-    called = {}
+def test_main_export_worker_emits_progress_and_completion(monkeypatch, capsys, tmp_path: Path):
+    class _FakeSource:
+        pass
 
-    def _fake_export_all(*args, **kwargs):
-        called.update(kwargs)
-        return ExportStats(total=0, exported=0, skipped=0, files_written=0)
+    def _fake_build_source(source_name, input_path):
+        assert source_name == "outlook"
+        assert input_path is None
+        return _FakeSource()
+
+    def _fake_export_all(**kwargs):
+        kwargs["progress_callback"](5, 2, "Topic", "Working")
+        return ExportStats(total=5, exported=3, skipped=2, files_written=1, attachments_downloaded=4)
+
+    monkeypatch.setattr("main._build_source", _fake_build_source)
+    monkeypatch.setattr("main.export_all", _fake_export_all)
+
+    code = main(
+        [
+            "export-worker",
+            "--output",
+            str(tmp_path / "out"),
+            "--state",
+            str(tmp_path / "state.json"),
+            "--index",
+            str(tmp_path / "attachment-index.json"),
+            "--source",
+            "outlook",
+        ]
+    )
+
+    lines = [json.loads(line) for line in capsys.readouterr().out.strip().splitlines()]
+    assert code == 0
+    assert lines[0]["type"] == "progress"
+    assert lines[0]["message"] == "Working"
+    assert lines[1]["type"] == "complete"
+    assert lines[1]["status"] == "completed"
+    assert lines[1]["stats"]["total_exported"] == 3
+
+
+def test_streaming_export_reports_scan_progress(monkeypatch, tmp_path: Path):
+    from optimized_export import StreamingExportStats, StreamingExporter
+
+    class _FakeMail:
+        def __init__(self, message_id: str, subject: str, sent_ts: int):
+            self.message_id = message_id
+            self.subject = subject
+            self.sent_ts = sent_ts
+
+    class _FakeSource:
+        def iter_all_mails(self, **kwargs):
+            yield _FakeMail("1", "A", 1)
+            yield _FakeMail("2", "B", 2)
+            yield _FakeMail("3", "C", 3)
+
+        def save_attachments(self, message_id, output_dir):
+            return ()
+
+    progress_events = []
+
+    def _progress(total, processed, current_subject, message):
+        progress_events.append((total, processed, current_subject, message))
+
+    def _fake_export_all(**kwargs):
+        return ExportStats(total=1, exported=1, skipped=0, files_written=1, attachments_downloaded=0)
+
+    monkeypatch.setattr("optimized_export.export_all", _fake_export_all)
+
+    exporter = StreamingExporter(batch_size=2)
+    stats = exporter.export_streaming(
+        output_dir=tmp_path / "out",
+        state_path=tmp_path / "state.json",
+        index_path=tmp_path / "attachment-index.json",
+        source=_FakeSource(),
+        progress_callback=_progress,
+    )
+
+    assert isinstance(stats, StreamingExportStats)
+    assert any("Scanning Outlook..." in message for _, _, _, message in progress_events)
+    assert any(message == "Prepared batch of 2 mails after scanning 2" for _, _, _, message in progress_events)
+
+
+called = {}
+
+
+def _fake_export_all(*args, **kwargs):
+    called.update(kwargs)
+    return ExportStats(total=0, exported=0, skipped=0, files_written=0)
 
     monkeypatch.setattr("main.export_all", _fake_export_all)
 
@@ -439,6 +526,66 @@ def test_main_export_rejects_unmatched_folders(monkeypatch, tmp_path: Path):
     assert exc.value.code == 2
 
 
+def test_schedule_enable_writes_wrapper_script(monkeypatch, tmp_path: Path, capsys):
+    written = {}
+    called = {}
+
+    def _fake_write_task_cmd(*, task_name, exe_path, args=""):
+        written["task_name"] = task_name
+        written["exe_path"] = exe_path
+        written["args"] = args
+        return tmp_path / "msg2md-daily.cmd"
+
+    def _fake_run_schtasks(arguments):
+        called["arguments"] = arguments
+        return type("Result", (), {"returncode": 0, "stderr": "", "stdout": "ok"})()
+
+    monkeypatch.setattr("main._windows_write_task_cmd", _fake_write_task_cmd)
+    monkeypatch.setattr("main._run_schtasks", _fake_run_schtasks)
+    monkeypatch.setattr("main.os.name", "nt")
+
+    code = main(
+        [
+            "schedule",
+            "enable",
+            "--exe",
+            str(tmp_path / "msg2md.exe"),
+            "--time",
+            "16:00",
+            "--args",
+            "export --output C:/msg2md/md --state C:/msg2md/state/state.json --index C:/msg2md/state/attachment-index.json --streaming --batch-size 50",
+        ]
+    )
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "schedule_enabled=true" in out
+    assert written["task_name"] == "msg2md-daily"
+    assert "--streaming --batch-size 50" in written["args"]
+    assert called["arguments"][7] == str(tmp_path / "msg2md-daily.cmd")
+
+
+def test_schedule_disable_deletes_wrapper_script(monkeypatch, tmp_path: Path, capsys):
+    deleted = {}
+
+    def _fake_run_schtasks(arguments):
+        return type("Result", (), {"returncode": 0, "stderr": "", "stdout": "ok"})()
+
+    def _fake_delete_task_cmd(*, task_name):
+        deleted["task_name"] = task_name
+
+    monkeypatch.setattr("main._run_schtasks", _fake_run_schtasks)
+    monkeypatch.setattr("main._windows_delete_task_cmd", _fake_delete_task_cmd)
+    monkeypatch.setattr("main.os.name", "nt")
+
+    code = main(["schedule", "disable", "--task-name", "my-task"])
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "schedule_disabled=true" in out
+    assert deleted["task_name"] == "my-task"
+
+
 def test_main_fetch_attachments_command(monkeypatch, capsys, tmp_path: Path):
     called = {}
 
@@ -469,8 +616,8 @@ def test_main_fetch_attachments_command(monkeypatch, capsys, tmp_path: Path):
     out = capsys.readouterr().out
     assert code == 0
     assert "requested=2 downloaded=5" in out
-    assert called["output_dir"] == tmp_path / "files"
-    assert called["index_path"] == tmp_path / "attachment-index.json"
+    assert str(called["output_dir"]) == str(tmp_path / "files")
+    assert str(called["index_path"]) == str(tmp_path / "attachment-index.json")
     assert called["by"] == "message-id"
     assert called["value"] == "m1"
 

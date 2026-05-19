@@ -49,8 +49,16 @@ class _RecordingLocalOutlookClient(LocalOutlookClient):
         self._mails = tuple(mails)
         self.calls = []
 
-    def iter_all_mails(self, folders=None, newest_first=False):
-        self.calls.append({"folders": folders, "newest_first": newest_first})
+    def iter_all_mails(self, folders=None, newest_first=False, include_subfolders=True, since_ts=None, until_ts=None):
+        self.calls.append(
+            {
+                "folders": folders,
+                "newest_first": newest_first,
+                "include_subfolders": include_subfolders,
+                "since_ts": since_ts,
+                "until_ts": until_ts,
+            }
+        )
         return iter(self._mails)
 
     def save_attachments(self, message_id, output_dir):
@@ -111,7 +119,44 @@ class TestStreamingExporter:
         )
 
         assert stats.total_exported == 3
-        assert source.calls == [{"folders": None, "newest_first": True}]
+        assert source.calls == [
+            {
+                "folders": None,
+                "newest_first": True,
+                "include_subfolders": True,
+                "since_ts": None,
+                "until_ts": None,
+            }
+        ]
+
+    def test_passes_date_filters_to_outlook_source(self, tmp_path, make_mail):
+        mails = tuple(make_mail(i, subject=f"Subject {i}") for i in range(2))
+        output_dir = tmp_path / "out"
+        state_path = tmp_path / "state.json"
+        index_path = tmp_path / "index.json"
+        source = _RecordingLocalOutlookClient(mails)
+        since_ts = int(datetime(2026, 5, 1, tzinfo=timezone.utc).timestamp())
+        until_ts = int(datetime(2026, 5, 31, 23, 59, 59, tzinfo=timezone.utc).timestamp())
+
+        exporter = StreamingExporter(batch_size=10)
+        exporter.export_streaming(
+            output_dir=output_dir,
+            state_path=state_path,
+            index_path=index_path,
+            source=source,
+            since_ts=since_ts,
+            until_ts=until_ts,
+        )
+
+        assert source.calls == [
+            {
+                "folders": None,
+                "newest_first": True,
+                "include_subfolders": True,
+                "since_ts": since_ts,
+                "until_ts": until_ts,
+            }
+        ]
 
     def test_supports_batch_size_50(self, tmp_path, make_mail):
         mails = tuple(make_mail(i, subject=f"Subject {i}") for i in range(120))
@@ -159,15 +204,14 @@ class TestStreamingExporter:
         assert stats2.total_exported == 0
         assert stats2.total_skipped == 0
 
-    def test_overwrite_mode_is_rejected_by_streaming_export(self, tmp_path, make_mail):
+    def test_streaming_overwrite_mode_rejects_non_incremental_mode(self, tmp_path, make_mail):
         mails = tuple(make_mail(i, subject=f"Subject {i}") for i in range(3))
         output_dir = tmp_path / "out"
         state_path = tmp_path / "state.json"
         index_path = tmp_path / "index.json"
 
         exporter = StreamingExporter(batch_size=10)
-
-        with pytest.raises(ValueError, match="only supports incremental"):
+        with pytest.raises(ValueError, match="streaming export only supports incremental mode"):
             exporter.export_streaming(
                 output_dir=output_dir,
                 state_path=state_path,
@@ -199,12 +243,42 @@ class TestStreamingExporter:
         assert stats.total_mails == 4
         assert len(calls) >= 4
         assert all(total == 0 for total, _, _ in calls)
-        processed_values = [processed for _, processed, _ in calls]
-        assert processed_values == sorted(processed_values)
-        assert processed_values[0] == 0
-        assert processed_values[-1] == 4
+        assert any(processed == 0 for _, processed, message in calls if "Processing batch" in message)
+        assert any(processed == 4 for _, processed, message in calls if "complete" in message)
+        assert any("Scanning Outlook..." in message for _, _, message in calls)
+        assert any("Prepared batch" in message for _, _, message in calls)
         assert any("Processing batch" in message for _, _, message in calls)
         assert any("Batch" in message and "complete" in message for _, _, message in calls)
+
+    def test_partial_stop_stats_remain_consistent(self, monkeypatch, tmp_path, make_mail):
+        mails = tuple(make_mail(i, subject=f"Subject {i}") for i in range(4))
+        output_dir = tmp_path / "out"
+        state_path = tmp_path / "state.json"
+        index_path = tmp_path / "index.json"
+
+        exporter = StreamingExporter(batch_size=2)
+        original_export_all = __import__("optimized_export").export_all
+        call_count = {"value": 0}
+
+        def _fake_export_all(**kwargs):
+            call_count["value"] += 1
+            stats = original_export_all(**kwargs)
+            exporter.stop()
+            return stats
+
+        monkeypatch.setattr("optimized_export.export_all", _fake_export_all)
+
+        stats = exporter.export_streaming(
+            output_dir=output_dir,
+            state_path=state_path,
+            index_path=index_path,
+            source=FakeMailSource(mails),
+        )
+
+        assert call_count["value"] == 1
+        assert stats.stopped is True
+        assert stats.total_mails == stats.total_exported + stats.total_skipped
+        assert stats.total_mails > 0
 
     def test_stop_halts_after_current_batch(self, tmp_path, make_mail):
         mails = tuple(make_mail(i) for i in range(100))
@@ -224,6 +298,7 @@ class TestStreamingExporter:
 
         # Should process 0 batches because stop was called before start
         assert stats.total_mails == 0
+        assert stats.stopped is True
 
     def test_streaming_with_attachments_exports_files(self, tmp_path, make_mail):
         mail = make_mail(1, subject="With Attachment")

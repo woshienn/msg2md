@@ -218,6 +218,43 @@ def test_export_all_prefers_html_when_outlook_reply_separator_present(tmp_path: 
 
 
 
+
+
+def test_export_all_honors_force_stop_before_group_write(tmp_path: Path):
+    output_dir = tmp_path / "out"
+    state_path = tmp_path / "state" / "state.json"
+    index_path = tmp_path / "state" / "attachment-index.json"
+    source = FakeMailSource(
+        mails=(
+            _mail("1", "Topic A", "a@example.com", ("b@example.com",), 1_700_000_000),
+            _mail("2", "Topic B", "a@example.com", ("b@example.com",), 1_700_000_100),
+        )
+    )
+
+    call_count = 0
+
+    def cancel_requested() -> bool:
+        nonlocal call_count
+        call_count += 1
+        return call_count >= 3
+
+    stats = export_all(
+        output_dir=output_dir,
+        state_path=state_path,
+        index_path=index_path,
+        source=source,
+        timezone_mode="utc",
+        cancel_requested=cancel_requested,
+    )
+
+    assert stats.exported == 2
+    assert stats.files_written == 0
+    assert not (output_dir / "topic a").exists()
+    assert not (output_dir / "topic b").exists()
+    index = AttachmentIndex(index_path)
+    assert index.all_items() == ()
+
+
 def test_export_all_keeps_wrapped_sent_headers_out_of_body(tmp_path: Path):
     output_dir = tmp_path / "out"
     state_path = tmp_path / "state" / "state.json"
@@ -803,6 +840,56 @@ def test_export_all_filters_with_since_and_until(tmp_path: Path):
     assert stats.total == 6
     assert stats.exported == 4
     assert stats.skipped == 2
+
+
+class _NewestFirstSource:
+    def __init__(self, mails):
+        self.mails = mails
+        self.calls = []
+
+    def iter_all_mails(self, folders=None, newest_first=False, include_subfolders=True):
+        self.calls.append(
+            {
+                "folders": folders,
+                "newest_first": newest_first,
+                "include_subfolders": include_subfolders,
+            }
+        )
+        return iter(self.mails)
+
+
+def test_export_all_requests_newest_first_for_outlook_like_source(tmp_path: Path):
+    output_dir = tmp_path / "out"
+    state_path = tmp_path / "state" / "state.json"
+    index_path = tmp_path / "state" / "attachment-index.json"
+    source = _NewestFirstSource(
+        (
+            _mail("1", "Topic", "a@example.com", ("b@example.com",), _ts("2026-01-25")),
+            _mail("2", "Topic", "a@example.com", ("b@example.com",), _ts("2026-01-20")),
+            _mail("3", "Topic", "a@example.com", ("b@example.com",), _ts("2026-01-15")),
+        )
+    )
+
+    import main as module
+
+    original = module.LocalOutlookClient
+    module.LocalOutlookClient = _NewestFirstSource
+    try:
+        export_all(
+            output_dir=output_dir,
+            state_path=state_path,
+            index_path=index_path,
+            source=source,
+            since_ts=_ts("2026-01-16"),
+            until_ts=_ts("2026-01-24") + 23 * 3600 + 59 * 60 + 59,
+            timezone_mode="utc",
+        )
+    finally:
+        module.LocalOutlookClient = original
+
+    assert source.calls == [
+        {"folders": None, "newest_first": True, "include_subfolders": True}
+    ]
 
 
 

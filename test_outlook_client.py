@@ -331,6 +331,41 @@ def test_local_outlook_client_filters_selected_folders():
     assert mails[0].message_id == "archive-1"
 
 
+def test_local_outlook_client_filters_exact_folder_only():
+    sub_mail = _FakeMailItem(
+        entry_id="sub-1",
+        subject="Sub Topic",
+        sender="a@example.com",
+        to="b@example.com",
+        ts=1_700_000_200,
+    )
+    parent_mail = _FakeMailItem(
+        entry_id="parent-1",
+        subject="Parent Topic",
+        sender="a@example.com",
+        to="b@example.com",
+        ts=1_700_000_300,
+    )
+
+    sub = _FakeFolder(name="Sub", items=(sub_mail,), folders=())
+    parent = _FakeFolder(name="Parent", items=(parent_mail,), folders=(sub,))
+    root = _FakeFolder(name="Mailbox", items=(), folders=(parent,))
+
+    ns = _FakeNamespace((root,))
+    app = _FakeApp(ns)
+    client = LocalOutlookClient(platform_name="Windows", outlook_app=app)
+
+    # Test include_subfolders=True (default, implicit)
+    mails = tuple(client.iter_all_mails(folders=("Parent",), include_subfolders=True))
+    assert len(mails) == 2
+    assert {m.message_id for m in mails} == {"parent-1", "sub-1"}
+
+    # Test include_subfolders=False (exact only)
+    mails = tuple(client.iter_all_mails(folders=("Parent",), include_subfolders=False))
+    assert len(mails) == 1
+    assert mails[0].message_id == "parent-1"
+
+
 def test_local_outlook_client_raises_for_unmatched_folder_selector():
     inbox = _FakeFolder(name="Inbox", items=(), folders=())
     root = _FakeFolder(name="Mailbox", items=(), folders=(inbox,))
@@ -398,6 +433,41 @@ def test_local_outlook_client_selector_matches_relative_path_when_root_name_coll
 
     assert len(mails) == 1
     assert mails[0].message_id == "archive-1"
+
+
+def test_local_outlook_client_filters_exact_folder_only():
+    sub_mail = _FakeMailItem(
+        entry_id="sub-1",
+        subject="Sub Topic",
+        sender="a@example.com",
+        to="b@example.com",
+        ts=1_700_000_200,
+    )
+    parent_mail = _FakeMailItem(
+        entry_id="parent-1",
+        subject="Parent Topic",
+        sender="a@example.com",
+        to="b@example.com",
+        ts=1_700_000_300,
+    )
+
+    sub = _FakeFolder(name="Sub", items=(sub_mail,), folders=())
+    parent = _FakeFolder(name="Parent", items=(parent_mail,), folders=(sub,))
+    root = _FakeFolder(name="Mailbox", items=(), folders=(parent,))
+
+    ns = _FakeNamespace((root,))
+    app = _FakeApp(ns)
+    client = LocalOutlookClient(platform_name="Windows", outlook_app=app)
+
+    # Test include_subfolders=True (default, implicit)
+    mails = tuple(client.iter_all_mails(folders=("Parent",), include_subfolders=True))
+    assert len(mails) == 2
+    assert {m.message_id for m in mails} == {"parent-1", "sub-1"}
+
+    # Test include_subfolders=False (exact only)
+    mails = tuple(client.iter_all_mails(folders=("Parent",), include_subfolders=False))
+    assert len(mails) == 1
+    assert mails[0].message_id == "parent-1"
 
 
 def test_local_outlook_client_accepts_root_prefixed_selector():
